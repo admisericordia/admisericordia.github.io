@@ -225,7 +225,7 @@ let isProcessingPendingQueue = false;
 
 // Precompiled Regexes for extraerGradoYSeccionGlobal to improve sorting performance
 const REGEX_2DO_CUATRI = /(?:2\s*(?:º|°|DO)?\s*CUAT|SEGUNDO\s*CUAT)/i;
-const REGEX_ORDINAL = /\b(\d+)\s*(?:RO|DO|TO|ER|MO)\b/i;
+const REGEX_ORDINAL = /\b(\d+)\s*(?:(?:RO|DO|TO|ER|MO|VO)\b|[°º])/i;
 const REGEX_ESP_REPLACE = /\bESP\b/g;
 const REGEX_SECCION_1 = /(?:^|\s)([A-Z])\s*$/;
 const REGEX_SECCION_2 = /(?:^|\s)([A-Z])(?:\s|$)/g;
@@ -2803,7 +2803,9 @@ async function consultarCursoEnSupabase(identificadorPlanilla, correo) {
             ? hojas.map(h => h.nombre_hoja)
             : ["DATOS", "MAT", "LENG", "SOCIALES", "NATURALES", "ESPECIALES", "BOLETIN"];
 
-        const esEspecial = /ESP|ESPECIAL/i.test(planilla.nombre || '');
+        const esEspecial = typeof esPlanillaEspecialSeleccionada === 'function'
+            ? esPlanillaEspecialSeleccionada(planilla.nombre)
+            : /ESP|ESPECIAL|FISICA|PLASTICA|MUSICA|INGLES/i.test(planilla.nombre || '');
         const esSegundoCuatri = esPlanillaSegundoCuatrimestreSeleccionada(planilla.nombre);
         if (!esSegundoCuatri) {
             sheetOrder = sheetOrder.filter(h => !String(h).toUpperCase().replace(/[\s_\-]+/g, '').includes('PROMOCION'));
@@ -3044,20 +3046,110 @@ async function consultarCursoEnSupabase(identificadorPlanilla, correo) {
             }
         }
 
+        // 4.2 Cruzar estado activo/oculto con las planillas regulares del mismo grado y sección
+        const mapaEstadoRegularGrado = {};
+        try {
+            if (typeof obtenerPlanillasHermanasDelGrado === 'function') {
+                const hermanasGrado = await obtenerPlanillasHermanasDelGrado(planillaId, planilla.nombre);
+                const idsRegularesGrado = (hermanasGrado || [])
+                    .filter(p => !(typeof esPlanillaEspecialSeleccionada === 'function'
+                        ? esPlanillaEspecialSeleccionada(p.nombre)
+                        : /ESP|ESPECIAL|FISICA|PLASTICA|MUSICA|INGLES/i.test(p.nombre || '')))
+                    .map(p => Number(p.id))
+                    .filter(Boolean);
+
+                if (idsRegularesGrado.length > 0) {
+                    const [{ data: matsRegulares }, { data: califsDatosReg }] = await Promise.all([
+                        supabaseClient
+                            .from('alumno_planillas')
+                            .select('alumno_dni, activo, oculto')
+                            .in('planilla_id', idsRegularesGrado),
+                        supabaseClient
+                            .from('calificaciones')
+                            .select('alumno_dni, valores')
+                            .in('planilla_id', idsRegularesGrado)
+                            .eq('nombre_hoja', 'DATOS')
+                    ]);
+
+                    (matsRegulares || []).forEach(mr => {
+                        const d = String(mr.alumno_dni || '').trim();
+                        if (!d) return;
+                        if (!mapaEstadoRegularGrado[d]) mapaEstadoRegularGrado[d] = { inactivo: false, oculto: false };
+                        if (mr.activo === false) mapaEstadoRegularGrado[d].inactivo = true;
+                        if (mr.oculto === true) mapaEstadoRegularGrado[d].oculto = true;
+                    });
+
+                    (califsDatosReg || []).forEach(cr => {
+                        const d = String(cr.alumno_dni || '').trim();
+                        const v = cr.valores || {};
+                        if (!d) return;
+                        if (!mapaEstadoRegularGrado[d]) mapaEstadoRegularGrado[d] = { inactivo: false, oculto: false };
+                        const valActReg = obtenerValorCampo(v, 'ACTIVOS') ?? obtenerValorCampo(v, 'ACTIVO') ?? obtenerValorCampo(v, 'ESTADO');
+                        const valOcReg = obtenerValorCampo(v, 'OCULTO');
+                        const sAct = String(valActReg ?? '').toUpperCase().trim();
+                        const sOc = String(valOcReg ?? '').toUpperCase().trim();
+                        if (sAct === 'FALSE' || sAct === 'FALSO' || sAct === 'NO' || sAct === '0' || sAct === 'INACTIVO' || sAct === 'BAJA') {
+                            mapaEstadoRegularGrado[d].inactivo = true;
+                        }
+                        if (sOc === 'SÍ' || sOc === 'SI' || sOc === 'TRUE' || sOc === 'VERDADERO' || sOc === '1') {
+                            mapaEstadoRegularGrado[d].oculto = true;
+                        }
+                    });
+                }
+            }
+        } catch (errCruceEstado) {
+            console.warn('[Supabase] Aviso cruzando estado activo/oculto del grado:', errCruceEstado);
+        }
+
         // 5. Formatear estudiantes
+        let contadorOrdenActivo = 1;
         const students = (matriculas || []).map((m, index) => {
             const al = m.alumnos || {};
             const dni = String(al.dni || '').trim();
             const apellido = String(al.apellido || '').trim();
             const nombre = String(al.nombre || '').trim();
             const nombreCompleto = (apellido && nombre) ? `${apellido}, ${nombre}` : (apellido || nombre || `Alumno ${dni}`);
-            const numeroOrden = m.numero_orden || (index + 1);
 
             const califsAlumno = mapaCalifsPorDni[dni] || {};
             const extraDatosPersonales = (califsAlumno["DATOS"] && typeof califsAlumno["DATOS"] === 'object')
                 ? califsAlumno["DATOS"]
                 : {};
             const fechaNacVal = al.fecha_nacimiento || extraDatosPersonales["FECHA DE NAC"] || extraDatosPersonales["FECHA NACIMIENTO"] || '';
+
+            // Evaluar estado activo y oculto combinando matrícula, padrón, hojas del curso y planilla regular del grado
+            const esValorInactivo = (val) => {
+                if (val === undefined || val === null) return false;
+                const s = String(val).toUpperCase().trim();
+                return s === 'FALSE' || s === 'FALSO' || s === 'NO' || s === '0' || s === 'INACTIVO' || s === 'BAJA';
+            };
+            const esValorOculto = (val) => {
+                if (val === undefined || val === null) return false;
+                const s = String(val).toUpperCase().trim();
+                return s === 'SÍ' || s === 'SI' || s === 'TRUE' || s === 'VERDADERO' || s === '1';
+            };
+
+            const obtenerCampoEstado = (obj) =>
+                obtenerValorCampo(obj, "ACTIVOS") ?? obtenerValorCampo(obj, "ACTIVO") ?? obtenerValorCampo(obj, "ESTADO");
+
+            let inactivoEnHojas = esValorInactivo(obtenerCampoEstado(extraDatosPersonales));
+            let ocultoEnHojas = esValorOculto(obtenerValorCampo(extraDatosPersonales, "OCULTO"));
+
+            for (const hojaVals of Object.values(califsAlumno)) {
+                if (hojaVals && typeof hojaVals === 'object') {
+                    if (esValorInactivo(obtenerCampoEstado(hojaVals))) {
+                        inactivoEnHojas = true;
+                    }
+                    if (esValorOculto(obtenerValorCampo(hojaVals, "OCULTO"))) {
+                        ocultoEnHojas = true;
+                    }
+                }
+            }
+
+            const estadoRegGrado = mapaEstadoRegularGrado[dni] || { inactivo: false, oculto: false };
+            const estaOcultoReal = (m.oculto === true) || (al.oculto === true) || ocultoEnHojas || estadoRegGrado.oculto;
+            const estaActivoAlumno = !estaOcultoReal && (m.activo !== false) && (al.activo !== false) && !inactivoEnHojas && !estadoRegGrado.inactivo;
+            const estaOcultoAlumno = esEspecial ? (estaOcultoReal || !estaActivoAlumno) : estaOcultoReal;
+            const numeroOrden = estaActivoAlumno ? (contadorOrdenActivo++) : '';
 
             const datosHoja = {
                 ...extraDatosPersonales,
@@ -3076,9 +3168,9 @@ async function consultarCursoEnSupabase(identificadorPlanilla, correo) {
                 "SEXO": al.sexo || extraDatosPersonales["SEXO"] || '',
                 "FECHA NACIMIENTO": fechaNacVal,
                 "FECHA DE NAC": fechaNacVal,
-                "ACTIVOS": (m.activo !== false && al.activo !== false) ? 'TRUE' : 'FALSE',
-                "ESTADO": (m.activo !== false && al.activo !== false) ? 'TRUE' : 'FALSE',
-                "OCULTO": (m.oculto === true || al.oculto === true) ? 'SÍ' : 'NO',
+                "ACTIVOS": estaActivoAlumno ? 'TRUE' : 'FALSE',
+                "ESTADO": estaActivoAlumno ? 'TRUE' : 'FALSE',
+                "OCULTO": estaOcultoAlumno ? 'SÍ' : 'NO',
                 "_rowIndex": index + 2
             };
 
@@ -3097,17 +3189,19 @@ async function consultarCursoEnSupabase(identificadorPlanilla, correo) {
                         valsFormateados[k] = v;
                     }
                 }
+                const nroStr = estaActivoAlumno ? String(numeroOrden) : '';
                 const hojaObj = {
                     ...valsFormateados,
                     "DNI": dni,
                     "APELLIDO Y NOMBRE": nombreCompleto,
-                    "NRO.": String(numeroOrden),
-                    "Nro.": String(numeroOrden),
-                    "NRO": String(numeroOrden),
-                    "N°": String(numeroOrden),
-                    "Nº": String(numeroOrden),
-                    "NUMERO": String(numeroOrden),
-                    "NUMERO DE ORDEN": String(numeroOrden),
+                    "NRO.": nroStr,
+                    "Nro.": nroStr,
+                    "NRO": nroStr,
+                    "N°": nroStr,
+                    "Nº": nroStr,
+                    "NUMERO": nroStr,
+                    "NUMERO DE ORDEN": nroStr,
+                    "ESTADO": estaActivoAlumno ? 'TRUE' : 'FALSE',
                     "_rowIndex": index + 2
                 };
 
@@ -3333,6 +3427,7 @@ function procesarTodoElCurso(data) {
     const hojaOrdenEspecial = esEspecialParaOrden ? obtenerHojaOrdenEspecial(data) : null;
 
     let alumnosVisibles = 0;
+    let opcionesSelectCount = 0;
     let primerDniVisible = null;
     let primerDniCualquiera = null;
     
@@ -3354,19 +3449,40 @@ function procesarTodoElCurso(data) {
             const val = String(valorEstado).toUpperCase().trim();
             estaActivo = (val === 'TRUE' || val === 'VERDADERO' || val === 'SI' || val === 'SÍ' || val === '1');
         }
-        
-        if (!estaOculto) {
-            const nro = student.numeroOrden || (datos && (datos["NRO."] || datos["Nro."])) || "";
-            const sufijoInactivo = !estaActivo ? " (Inactivo)" : "";
-            const etiqueta = nro ? `${nro} - ${student.nombreCompleto}${sufijoInactivo}` : `${student.nombreCompleto}${sufijoInactivo}`;
-            htmlAlumnos += `<option value="${student.dni}">${etiqueta}</option>`;
+
+        // Si figura oculto, NO aparece en ninguna lista (ni del grado ni de áreas especiales)
+        if (estaOculto) return;
+
+        // Si está inactivo, NO aparece en ninguna lista de áreas especiales
+        if (esEspecialParaOrden && !estaActivo) return;
+
+        if (estaActivo) {
             alumnosVisibles++;
-            if (!primerDniVisible && estaActivo) primerDniVisible = student.dni;
+            student.numeroOrden = alumnosVisibles;
+            if (student.datosHojas && student.datosHojas["DATOS"]) {
+                student.datosHojas["DATOS"]["NRO."] = String(alumnosVisibles);
+                student.datosHojas["DATOS"]["Nro."] = String(alumnosVisibles);
+            }
+            const etiqueta = `${alumnosVisibles} - ${student.nombreCompleto}`;
+            htmlAlumnos += `<option value="${student.dni}">${etiqueta}</option>`;
+            opcionesSelectCount++;
+            if (!primerDniVisible) primerDniVisible = student.dni;
+            if (!primerDniCualquiera) primerDniCualquiera = student.dni;
+        } else {
+            // En planilla regular del grado: alumno inactivo pero no oculto
+            student.numeroOrden = '';
+            if (student.datosHojas && student.datosHojas["DATOS"]) {
+                student.datosHojas["DATOS"]["NRO."] = '';
+                student.datosHojas["DATOS"]["Nro."] = '';
+            }
+            const etiqueta = `${student.nombreCompleto} (Inactivo)`;
+            htmlAlumnos += `<option value="${student.dni}">${etiqueta}</option>`;
+            opcionesSelectCount++;
             if (!primerDniCualquiera) primerDniCualquiera = student.dni;
         }
     });
 
-    if (alumnosVisibles > 0) {
+    if (opcionesSelectCount > 0) {
         selectAlumno.innerHTML = htmlAlumnos;
         selectAlumno.value = primerDniVisible || primerDniCualquiera;
     } else {
@@ -3681,10 +3797,11 @@ function renderizarGrillaEspecial(formDiv, nombreHoja) {
             return false;
         }
         const datos = alumno.datosHojas.DATOS || {};
-        const oculto = String(obtenerValorCampo(datos, 'OCULTO') || '').toUpperCase();
+        const oculto = String(obtenerValorCampo(datos, 'OCULTO') || '').toUpperCase().trim();
         const estado = obtenerValorCampo(datos, 'ACTIVOS') !== undefined
-            ? obtenerValorCampo(datos, 'ACTIVOS') : obtenerValorCampo(datos, 'ESTADO');
-        const activo = estado === undefined || ['TRUE', 'VERDADERO', 'SI', 'SÍ', '1'].includes(String(estado).toUpperCase());
+            ? obtenerValorCampo(datos, 'ACTIVOS')
+            : (obtenerValorCampo(datos, 'ACTIVO') !== undefined ? obtenerValorCampo(datos, 'ACTIVO') : obtenerValorCampo(datos, 'ESTADO'));
+        const activo = estado === undefined || ['TRUE', 'VERDADERO', 'SI', 'SÍ', '1'].includes(String(estado).toUpperCase().trim());
         return !['SI', 'SÍ', 'TRUE'].includes(oculto) && activo;
     });
     const correo = (sessionStorage.getItem('misericordia_sesion') || emailProcesando || '').trim();
@@ -5410,7 +5527,7 @@ async function guardarDatosLoteEnSupabase(dni, dataBatch, correoAuditoria) {
                 console.warn('[Supabase] Aviso guardando campos extra de DATOS:', eExtraDatos);
             }
 
-            // Persistencia de estado ACTIVO / ESTADO en Supabase (alumnos y alumno_planillas)
+            // Persistencia de estado ACTIVO / ESTADO en Supabase (alumnos y todas las alumno_planillas del grado)
             let nuevoEstadoActivo = undefined;
             if (dataObject["ACTIVOS"] !== undefined) {
                 const v = dataObject["ACTIVOS"];
@@ -5420,31 +5537,105 @@ async function guardarDatosLoteEnSupabase(dni, dataBatch, correoAuditoria) {
                 nuevoEstadoActivo = (v === true || String(v).toUpperCase() === 'TRUE' || String(v).toUpperCase() === 'VERDADERO' || String(v).toUpperCase() === 'SI' || String(v).toUpperCase() === 'SÍ' || v === 1 || v === '1');
             }
 
-            if (nuevoEstadoActivo !== undefined) {
-                updateAlumno.activo = nuevoEstadoActivo;
-                dataObject["ACTIVOS"] = nuevoEstadoActivo ? 'TRUE' : 'FALSE';
-                dataObject["ESTADO"] = nuevoEstadoActivo ? 'TRUE' : 'FALSE';
-                const { error: errMatActivo } = await supabaseClient
-                    .from('alumno_planillas')
-                    .update({ activo: nuevoEstadoActivo })
-                    .eq('planilla_id', planillaId)
-                    .eq('alumno_dni', dni);
-                if (errMatActivo) console.warn("[Supabase] Error actualizando activo en alumno_planillas:", errMatActivo);
-            }
-
-            // Persistencia de estado OCULTO en Supabase (alumnos y alumno_planillas)
+            // Persistencia de estado OCULTO en Supabase (alumnos y todas las alumno_planillas del grado)
             let nuevoEstadoOculto = undefined;
             if (dataObject["OCULTO"] !== undefined) {
                 const vOculto = String(dataObject["OCULTO"]).toUpperCase().trim();
                 nuevoEstadoOculto = (vOculto === 'SÍ' || vOculto === 'SI' || vOculto === 'TRUE' || vOculto === 'VERDADERO');
+            } else if (nuevoEstadoActivo === true) {
+                nuevoEstadoOculto = false;
+            }
+
+            let idsPlanillasGrado = [planillaId];
+            if (nuevoEstadoActivo !== undefined || nuevoEstadoOculto !== undefined) {
+                try {
+                    if (typeof obtenerPlanillasHermanasDelGrado === 'function') {
+                        const hermanas = await obtenerPlanillasHermanasDelGrado(planillaId, nombrePlanillaActual);
+                        if (Array.isArray(hermanas) && hermanas.length > 0) {
+                            idsPlanillasGrado = hermanas.map(p => Number(p.id)).filter(Boolean);
+                            hermanas.forEach(p => {
+                                ['misericordia_data_' + p.spreadsheet_id, 'misericordia_data_' + p.id, 'misericordia_data_' + p.nombre].forEach(k => {
+                                    try { sessionStorage.removeItem(k); } catch (e) {}
+                                    try { localStorage.removeItem(k); } catch (e) {}
+                                });
+                            });
+                        }
+                    }
+                } catch (eHerm) {
+                    console.warn('[Supabase] Aviso buscando planillas hermanas para sincronizar estado activo/oculto:', eHerm);
+                }
+            }
+
+            if (nuevoEstadoActivo !== undefined) {
+                updateAlumno.activo = nuevoEstadoActivo;
+                dataObject["ACTIVOS"] = nuevoEstadoActivo ? 'TRUE' : 'FALSE';
+                dataObject["ESTADO"] = nuevoEstadoActivo ? 'TRUE' : 'FALSE';
+                const payloadMatActivo = { activo: nuevoEstadoActivo };
+                if (nuevoEstadoActivo === true) {
+                    payloadMatActivo.oculto = false;
+                    updateAlumno.oculto = false;
+                    dataObject["OCULTO"] = 'NO';
+                }
+                const { error: errMatActivo } = await supabaseClient
+                    .from('alumno_planillas')
+                    .update(payloadMatActivo)
+                    .in('planilla_id', idsPlanillasGrado)
+                    .eq('alumno_dni', dni);
+                if (errMatActivo) console.warn("[Supabase] Error actualizando activo en alumno_planillas:", errMatActivo);
+            }
+
+            if (nuevoEstadoOculto !== undefined) {
                 updateAlumno.oculto = nuevoEstadoOculto;
                 dataObject["OCULTO"] = nuevoEstadoOculto ? 'SÍ' : 'NO';
+                const payloadMatOculto = { oculto: nuevoEstadoOculto };
+                if (nuevoEstadoOculto === true) {
+                    payloadMatOculto.activo = false;
+                    updateAlumno.activo = false;
+                    dataObject["ACTIVOS"] = 'FALSE';
+                    dataObject["ESTADO"] = 'FALSE';
+                }
                 const { error: errMatOculto } = await supabaseClient
                     .from('alumno_planillas')
-                    .update({ oculto: nuevoEstadoOculto })
-                    .eq('planilla_id', planillaId)
+                    .update(payloadMatOculto)
+                    .in('planilla_id', idsPlanillasGrado)
                     .eq('alumno_dni', dni);
                 if (errMatOculto) console.warn("[Supabase] Error actualizando oculto en alumno_planillas:", errMatOculto);
+            }
+
+            // Sincronizar también calificaciones (DATOS y NOTAS_ÁREAS_ESPECIALES) y numeración en todas las planillas del grado
+            if (nuevoEstadoActivo !== undefined || nuevoEstadoOculto !== undefined) {
+                try {
+                    const { data: califsGrado } = await supabaseClient
+                        .from('calificaciones')
+                        .select('id, planilla_id, nombre_hoja, valores')
+                        .in('planilla_id', idsPlanillasGrado)
+                        .eq('alumno_dni', dni)
+                        .in('nombre_hoja', ['DATOS', 'NOTAS_ÁREAS_ESPECIALES']);
+
+                    const quedaActivo = (updateAlumno.activo !== undefined ? updateAlumno.activo : true) && !(updateAlumno.oculto === true);
+                    const quedaOculto = Boolean(updateAlumno.oculto === true);
+
+                    if (Array.isArray(califsGrado) && califsGrado.length > 0) {
+                        await Promise.all(califsGrado.map(cg => {
+                            const vals = Object.assign({}, cg.valores || {});
+                            vals['ESTADO'] = quedaActivo ? 'TRUE' : 'FALSE';
+                            if (!quedaActivo) {
+                                vals['Nro.'] = '';
+                            }
+                            if (cg.nombre_hoja === 'DATOS') {
+                                vals['ACTIVOS'] = quedaActivo ? 'TRUE' : 'FALSE';
+                                vals['OCULTO'] = quedaOculto ? 'SÍ' : 'NO';
+                            }
+                            return supabaseClient
+                                .from('calificaciones')
+                                .update({ valores: vals, updated_by: correoAuditoria, updated_at: new Date().toISOString() })
+                                .eq('id', cg.id);
+                        }));
+                    }
+                    window._padronAlumnosAdminCache = null;
+                } catch (eSyncCalifsGrado) {
+                    console.warn('[Supabase] Aviso sincronizando estado en calificaciones de planillas del grado:', eSyncCalifsGrado);
+                }
             }
 
             if (Object.keys(updateAlumno).length > 0) {
@@ -5743,11 +5934,64 @@ function ejecutarGuardadoLote(accionSiguiente = null, dniSeleccionado = null, ho
                                 if (ap !== "" || nom !== "") {
                                     const nuevoNombreCompleto = (ap !== "" && nom !== "") ? `${ap}, ${nom}` : (ap || nom);
                                     estudiante.nombreCompleto = nuevoNombreCompleto;
-                                    
-                                    const option = selectAlumno.querySelector(`option[value="${estudiante.dni}"]`);
-                                    if (option) {
-                                        option.textContent = nuevoNombreCompleto;
+                                }
+                                const esOcultoGuardado = ['SÍ', 'SI', 'TRUE', 'VERDADERO', '1'].includes(String(dataRow["OCULTO"] || '').toUpperCase().trim());
+                                if (esOcultoGuardado && !accionSiguiente) {
+                                    let nextIndex = selectAlumno.selectedIndex;
+                                    const optOculto = selectAlumno.querySelector(`option[value="${estudiante.dni}"]`);
+                                    if (optOculto) optOculto.remove();
+                                    let nroAct = 0;
+                                    Array.from(selectAlumno.options).forEach(opt => {
+                                        if (!opt.value) return;
+                                        const stOpt = studentsByDni.get(String(opt.value));
+                                        if (!stOpt) return;
+                                        const dOpt = (stOpt.datosHojas && stOpt.datosHojas["DATOS"]) || {};
+                                        const actVal = String(dOpt["ACTIVOS"] ?? dOpt["ESTADO"] ?? 'TRUE').toUpperCase().trim();
+                                        const esAct = ['TRUE', 'VERDADERO', 'SI', 'SÍ', '1'].includes(actVal);
+                                        if (esAct) {
+                                            nroAct++;
+                                            stOpt.numeroOrden = nroAct;
+                                            opt.textContent = `${nroAct} - ${stOpt.nombreCompleto}`;
+                                        } else {
+                                            stOpt.numeroOrden = '';
+                                            opt.textContent = `${stOpt.nombreCompleto} (Inactivo)`;
+                                        }
+                                    });
+                                    habilitarSelect(selectAlumno, true);
+                                    if (selectAlumno.options.length > 1) {
+                                        if (nextIndex >= selectAlumno.options.length) nextIndex = selectAlumno.options.length - 1;
+                                        if (nextIndex < 1) nextIndex = 1;
+                                        selectAlumno.selectedIndex = nextIndex;
+                                        setTimeout(() => {
+                                            selectAlumno.dispatchEvent(new Event('change'));
+                                            actualizarContadorSidebar();
+                                        }, 50);
+                                    } else {
+                                        limpiarFormularioCompleto();
                                     }
+                                } else if (!esOcultoGuardado) {
+                                    let nroAct = 0;
+                                    Array.from(selectAlumno.options).forEach(opt => {
+                                        if (!opt.value) return;
+                                        const stOpt = studentsByDni.get(String(opt.value));
+                                        if (!stOpt) return;
+                                        const dOpt = (stOpt.datosHojas && stOpt.datosHojas["DATOS"]) || {};
+                                        const actVal = String(dOpt["ACTIVOS"] ?? dOpt["ESTADO"] ?? 'TRUE').toUpperCase().trim();
+                                        const esAct = ['TRUE', 'VERDADERO', 'SI', 'SÍ', '1'].includes(actVal);
+                                        if (esAct) {
+                                            nroAct++;
+                                            stOpt.numeroOrden = nroAct;
+                                            dOpt["NRO."] = String(nroAct);
+                                            dOpt["Nro."] = String(nroAct);
+                                            opt.textContent = `${nroAct} - ${stOpt.nombreCompleto}`;
+                                        } else {
+                                            stOpt.numeroOrden = '';
+                                            dOpt["NRO."] = '';
+                                            dOpt["Nro."] = '';
+                                            opt.textContent = `${stOpt.nombreCompleto} (Inactivo)`;
+                                        }
+                                    });
+                                    actualizarContadorSidebar();
                                 }
                             }
 
@@ -6418,13 +6662,20 @@ async function descargarPdfHoja(btnElement, nombreHoja, orientacion, tamañoPape
             });
     });
 
-    // Filtrar únicamente alumnos activos y visibles
+    // Filtrar únicamente alumnos activos y visibles (y con orden válido si es planilla especial)
+    const esEspecialPdf = typeof esPlanillaEspecialSeleccionada === 'function' && esPlanillaEspecialSeleccionada();
     const alumnos = cursoDatosPdf.students.filter(st => {
-      const datos = st.datosHojas && st.datosHojas.DATOS || {};
-      const oculto = String(obtenerValorCampo(datos, 'OCULTO') || '').toUpperCase();
+      if (esEspecialPdf && String(nombreHoja || '').toUpperCase() !== 'DATOS') {
+        if (obtenerNumeroOrdenEspecial(st, nombreHoja) === Number.MAX_SAFE_INTEGER) {
+          return false;
+        }
+      }
+      const datos = (st.datosHojas && st.datosHojas.DATOS) || {};
+      const oculto = String(obtenerValorCampo(datos, 'OCULTO') || '').toUpperCase().trim();
       const estado = obtenerValorCampo(datos, 'ACTIVOS') !== undefined
-        ? obtenerValorCampo(datos, 'ACTIVOS') : obtenerValorCampo(datos, 'ESTADO');
-      const activo = estado === undefined || ['TRUE', 'VERDADERO', 'SI', 'SÍ', '1'].includes(String(estado).toUpperCase());
+        ? obtenerValorCampo(datos, 'ACTIVOS')
+        : (obtenerValorCampo(datos, 'ACTIVO') !== undefined ? obtenerValorCampo(datos, 'ACTIVO') : obtenerValorCampo(datos, 'ESTADO'));
+      const activo = estado === undefined || ['TRUE', 'VERDADERO', 'SI', 'SÍ', '1'].includes(String(estado).toUpperCase().trim());
       return !['SI', 'SÍ', 'TRUE'].includes(oculto) && activo;
     });
 
@@ -8312,6 +8563,27 @@ function eliminarAlumnoUI(idCheckbox) {
         const option = select.querySelector(`option[value="${dniActual}"]`);
         
         if(option) option.remove();
+        let nroAct = 0;
+        Array.from(select.options).forEach(opt => {
+            if (!opt.value) return;
+            const stOpt = studentsByDni.get(String(opt.value));
+            if (!stOpt) return;
+            const dOpt = (stOpt.datosHojas && stOpt.datosHojas["DATOS"]) || {};
+            const actVal = String(dOpt["ACTIVOS"] ?? dOpt["ESTADO"] ?? 'TRUE').toUpperCase().trim();
+            const esAct = ['TRUE', 'VERDADERO', 'SI', 'SÍ', '1'].includes(actVal);
+            if (esAct) {
+                nroAct++;
+                stOpt.numeroOrden = nroAct;
+                dOpt["NRO."] = String(nroAct);
+                dOpt["Nro."] = String(nroAct);
+                opt.textContent = `${nroAct} - ${stOpt.nombreCompleto}`;
+            } else {
+                stOpt.numeroOrden = '';
+                dOpt["NRO."] = '';
+                dOpt["Nro."] = '';
+                opt.textContent = `${stOpt.nombreCompleto} (Inactivo)`;
+            }
+        });
         habilitarSelect(select, true);
 
         if (select.options.length > 1) {
@@ -14407,10 +14679,21 @@ async function aplicarRestauracionEnSupabaseYMemoria({ dni, planillaId, nombrePl
         if (errUpdAl) throw errUpdAl;
 
         if (planillaId) {
+            let idsPlanillasRestaurar = [planillaId];
+            try {
+                if (typeof obtenerPlanillasHermanasDelGrado === 'function') {
+                    const hermanas = await obtenerPlanillasHermanasDelGrado(planillaId, nombrePlanilla);
+                    if (Array.isArray(hermanas) && hermanas.length > 0) {
+                        idsPlanillasRestaurar = hermanas.map(p => Number(p.id)).filter(Boolean);
+                    }
+                }
+            } catch (_) {}
+            const activoRest = updateAlumno.activo !== undefined ? updateAlumno.activo : true;
+            const ocultoRest = !activoRest ? true : (updateAlumno.oculto !== undefined ? updateAlumno.oculto : false);
             await supabaseClient.from('alumno_planillas').update({
-                activo: updateAlumno.activo !== undefined ? updateAlumno.activo : true,
-                oculto: updateAlumno.oculto !== undefined ? updateAlumno.oculto : false
-            }).eq('planilla_id', planillaId).eq('alumno_dni', dni);
+                activo: activoRest,
+                oculto: ocultoRest
+            }).in('planilla_id', idsPlanillasRestaurar).eq('alumno_dni', dni);
         }
 
         const clavesBase = new Set(['DNI', 'D.N.I', 'APELLIDO', 'NOMBRE', 'APELLIDO Y NOMBRE', 'ALUMNO', 'NRO.', 'Nro.', 'NRO', 'SEXO', 'FECHA NACIMIENTO', 'FECHA DE NAC', 'ACTIVOS', 'ESTADO', 'OCULTO', '_rowIndex']);
