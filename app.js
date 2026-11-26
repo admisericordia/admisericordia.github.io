@@ -8114,13 +8114,33 @@ async function renderizarGrillaControlPromocion(formDiv, nombreHoja, forzarRecar
         overflow-x: auto; max-height: 70vh; border: 1px solid #cbd5e1; border-radius: 8px;
         box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04); background: #fff;
       }
-      .prom-ctrl-table { width: 100%; min-width: 1220px; border-collapse: separate; border-spacing: 0; font-size: 0.78rem; white-space: nowrap; }
+      .prom-ctrl-table { width: 100%; min-width: 780px; border-collapse: separate; border-spacing: 0; font-size: 0.78rem; white-space: nowrap; }
       .prom-ctrl-table th, .prom-ctrl-table td {
         padding: 5px 5px; text-align: center; border-bottom: 1px solid #e2e8f0; border-right: 1px solid #e2e8f0;
       }
       .prom-ctrl-table thead tr:first-child th {
         position: sticky; top: 0; z-index: 4; background: #0f172a; color: #ffffff; font-weight: 700;
         font-size: 0.75rem; letter-spacing: 0.02em; padding: 7px 4px; border-bottom: 1px solid #334155;
+      }
+      .prom-ctrl-table thead tr:first-child th.th-expandable {
+        cursor: pointer; user-select: none; transition: background-color 0.15s ease;
+      }
+      .prom-ctrl-table thead tr:first-child th.th-expandable:hover {
+        background: #1e3a8a !important;
+      }
+      .prom-ctrl-table thead tr:first-child th.th-expandable.is-expanded {
+        background: #1e40af;
+      }
+      .prom-th-btn-inner {
+        display: inline-flex; align-items: center; justify-content: center; gap: 4px; width: 100%;
+      }
+      .prom-th-icon {
+        display: inline-flex; align-items: center; justify-content: center;
+        width: 15px; height: 15px; border-radius: 3px; font-size: 0.7rem; font-weight: 800;
+        background: rgba(255, 255, 255, 0.18); color: #93c5fd; line-height: 1;
+      }
+      .th-expandable.is-expanded .prom-th-icon {
+        background: #f59e0b; color: #0f172a;
       }
       .prom-ctrl-table thead tr:nth-child(2) th {
         position: sticky; top: 31px; z-index: 3; background: #1e293b; color: #e2e8f0; font-weight: 600;
@@ -8211,6 +8231,12 @@ function dibujarContenidoGrillaControlPromocion(formDiv, nombreHoja, datosProm) 
   const modoOrden = window._modoOrdenTablaPromocion || 'curso';
   const lista = modoOrden === 'promocion' ? datosProm.alumnosCalculados : datosProm.alumnosPorCurso;
 
+  // Por defecto inicia contraída (Set vacío) para que todas las materias entren en pantalla mostrando solo su Promedio
+  if (!(window._materiasExpandidasPromocion instanceof Set)) {
+    window._materiasExpandidasPromocion = new Set();
+  }
+  const expandidas = window._materiasExpandidasPromocion;
+
   const totalAlumnos = lista.length;
   const totalPromovidos = lista.filter(a => a.cantDesaprobadas === 0 && a.promAnualNum >= 0).length;
   const totalConDesaprobadas = lista.filter(a => a.cantDesaprobadas > 0).length;
@@ -8223,14 +8249,17 @@ function dibujarContenidoGrillaControlPromocion(formDiv, nombreHoja, datosProm) 
     return `<td class="${cls}">${escaparHtmlGrilla(valStr)}</td>`;
   };
 
-  const renderCeldaPromArea = (resArea) => {
+  const renderCeldaPromArea = (resArea, keyMateria) => {
+    const clickAttr = keyMateria ? `onclick="toggleExpansionMateriaPromocion('${keyMateria}', '${escaparHtmlGrilla(nombreHoja)}')" style="cursor:pointer;"` : '';
     if (!resArea || (!resArea.promMatematico && !resArea.nota)) {
-      return `<td class="cell-prom-col area-end"></td>`;
+      return `<td class="cell-prom-col area-end" ${clickAttr}></td>`;
     }
     if (resArea.desaprobada) {
-      return `<td class="cell-prom-col area-end" title="No aprobó algún cuatrimestre (< 6.00). El casillero de promedio queda vacío tal como en la Planilla de Promoción oficial."></td>`;
+      const detalleTooltip = `1°C: ${resArea.p1 || '-'} | 2°C: ${resArea.p2 || '-'}${resArea.promMatematico ? ' (Prom. mat.: ' + resArea.promMatematico + ')' : ''}. No aprobó. Haz clic para expandir/contraer los cuatrimestres.`;
+      return `<td class="cell-prom-col area-end" ${clickAttr} title="${escaparHtmlGrilla(detalleTooltip)}"></td>`;
     }
-    return `<td class="cell-prom-col area-end cell-aprobado-prom" title="Aprobado en ambos cuatrimestres. Coincide con la Planilla de Promoción: ${escaparHtmlGrilla(resArea.nota)}">${escaparHtmlGrilla(resArea.nota)}</td>`;
+    const detalleAprob = `1°C: ${resArea.p1 || '-'} | 2°C: ${resArea.p2 || '-'} → Promedio: ${resArea.nota}. Haz clic para expandir/contraer.`;
+    return `<td class="cell-prom-col area-end cell-aprobado-prom" ${clickAttr} title="${escaparHtmlGrilla(detalleAprob)}">${escaparHtmlGrilla(resArea.nota)}</td>`;
   };
 
   const materiasConfig = [
@@ -8243,6 +8272,10 @@ function dibujarContenidoGrillaControlPromocion(formDiv, nombreHoja, datosProm) 
     { titulo: 'LENG. EXTRANJERA', key: 'resIng' }
   ];
 
+  const todasLasClaves = [...materiasConfig.map(m => m.key), 'promGeneral'];
+  const todasExpandidas = todasLasClaves.every(k => expandidas.has(k));
+  const genExpandido = expandidas.has('promGeneral');
+
   let html = `
     <div class="prom-ctrl-wrapper">
       <div class="prom-ctrl-header-card">
@@ -8252,11 +8285,14 @@ function dibujarContenidoGrillaControlPromocion(formDiv, nombreHoja, datosProm) 
             Control de Promedios por Cuatrimestre y Planilla de Promoción (${escaparHtmlGrilla(datosProm.gradoTexto)} "${escaparHtmlGrilla(datosProm.seccionTexto)}")
           </h6>
           <p>
-            Compara el promedio de cada materia en <strong>1° Cuatrimestre</strong>, <strong>2° Cuatrimestre</strong> y el <strong>Promedio Anual</strong>.
-            Las notas menores a <strong>6.00</strong> se marcan en <strong style="color:#c62828;">rojo</strong> y su casillero queda vacío en el PDF oficial de Promoción.
+            <strong>Haz clic en el nombre de cualquier materia</strong> para expandir y ver las notas de <strong>1°C y 2°C</strong>, o vuelve a presionar para contraer y ver solo el <strong>Promedio</strong>.
+            Las notas menores a <strong>6.00</strong> se marcan en <strong style="color:#c62828;">rojo</strong>.
           </p>
         </div>
         <div class="prom-ctrl-actions">
+          <button type="button" class="waves-effect waves-light btn-small white indigo-text text-darken-3" style="border: 1px solid #9fa8da; font-weight:600;" onclick="toggleTodasMateriasPromocion('${escaparHtmlGrilla(nombreHoja)}')" title="${todasExpandidas ? 'Contraer todas las materias para ver solo los promedios' : 'Expandir todas las materias para ver 1°C y 2°C'}">
+            <i class="material-icons left" style="margin-right:4px;">${todasExpandidas ? 'unfold_less' : 'unfold_more'}</i>${todasExpandidas ? 'Contraer todas' : 'Expandir todas'}
+          </button>
           <button type="button" class="waves-effect waves-light btn-small white blue-text text-darken-3" style="border: 1px solid #90caf9; font-weight:600;" onclick="recargarGrillaControlPromocion('${escaparHtmlGrilla(nombreHoja)}')" title="Volver a sincronizar notas de 1° y 2° Cuatrimestre">
             <i class="material-icons left" style="margin-right:4px;">refresh</i>Actualizar
           </button>
@@ -8280,7 +8316,10 @@ function dibujarContenidoGrillaControlPromocion(formDiv, nombreHoja, datosProm) 
           </span>
           <span class="prom-ctrl-legend-item" style="color:#c62828;">
             <span class="prom-ctrl-dot" style="background:#dc2626;"></span>
-            Con área(s) desaprobada(s) (&lt; 6.00, vacío en PDF Promoción): <strong>${totalConDesaprobadas}</strong>
+            Con área(s) desaprobada(s) (&lt; 6.00, vacío en Promoción): <strong>${totalConDesaprobadas}</strong>
+          </span>
+          <span class="prom-ctrl-legend-item" style="color:#1e40af; background:#eff6ff; padding:2px 8px; border-radius:4px; border:1px solid #bfdbfe;">
+            <i class="material-icons tiny">touch_app</i> Toca una materia (<strong>+</strong> / <strong>&minus;</strong>) para desplegar 1°C y 2°C
           </span>
         </div>
         <div style="display:flex; align-items:center; gap:8px;">
@@ -8302,18 +8341,41 @@ function dibujarContenidoGrillaControlPromocion(formDiv, nombreHoja, datosProm) 
             <tr>
               <th rowspan="2" class="col-sticky-nro">N°</th>
               <th rowspan="2" class="col-sticky-alumno">APELLIDO Y NOMBRE</th>
-              ${materiasConfig.map(m => `<th colspan="3" class="area-end">${m.titulo}</th>`).join('')}
-              <th colspan="3" style="background:#1e3a8a;">PROMEDIO GENERAL</th>
+              ${materiasConfig.map(m => {
+                const isExp = expandidas.has(m.key);
+                return `<th colspan="${isExp ? 3 : 1}" class="area-end th-expandable ${isExp ? 'is-expanded' : ''}" onclick="toggleExpansionMateriaPromocion('${m.key}', '${escaparHtmlGrilla(nombreHoja)}')" title="Haz clic para ${isExp ? 'contraer y ver solo el promedio' : 'expandir y ver las notas del 1° y 2° Cuatrimestre'} de ${m.titulo}">
+                  <span class="prom-th-btn-inner">
+                    <span>${m.titulo}</span>
+                    <span class="prom-th-icon">${isExp ? '&minus;' : '+'}</span>
+                  </span>
+                </th>`;
+              }).join('')}
+              <th colspan="${genExpandido ? 3 : 1}" class="th-expandable ${genExpandido ? 'is-expanded' : ''}" style="background:#1e3a8a;" onclick="toggleExpansionMateriaPromocion('promGeneral', '${escaparHtmlGrilla(nombreHoja)}')" title="Haz clic para ${genExpandido ? 'contraer y ver solo el Promedio Anual' : 'expandir y ver el Promedio General de 1°C y 2°C'}">
+                <span class="prom-th-btn-inner">
+                  <span>PROMEDIO GENERAL</span>
+                  <span class="prom-th-icon">${genExpandido ? '&minus;' : '+'}</span>
+                </span>
+              </th>
             </tr>
             <tr>
-              ${materiasConfig.map(() => `
-                <th>1°C</th>
-                <th>2°C</th>
-                <th class="area-end" style="color:#93c5fd;">Prom.</th>
-              `).join('')}
-              <th style="background:#1e40af;">1°C</th>
-              <th style="background:#1e40af;">2°C</th>
-              <th style="background:#1d4ed8; color:#fef08a; font-weight:700;">Anual</th>
+              ${materiasConfig.map(m => {
+                const isExp = expandidas.has(m.key);
+                if (isExp) {
+                  return `
+                    <th>1°C</th>
+                    <th>2°C</th>
+                    <th class="area-end" style="color:#93c5fd;">Prom.</th>
+                  `;
+                }
+                return `<th class="area-end" style="color:#93c5fd; cursor:pointer;" onclick="toggleExpansionMateriaPromocion('${m.key}', '${escaparHtmlGrilla(nombreHoja)}')" title="Haz clic para expandir 1°C y 2°C">Prom.</th>`;
+              }).join('')}
+              ${genExpandido ? `
+                <th style="background:#1e40af;">1°C</th>
+                <th style="background:#1e40af;">2°C</th>
+                <th style="background:#1d4ed8; color:#fef08a; font-weight:700;">Anual</th>
+              ` : `
+                <th style="background:#1d4ed8; color:#fef08a; font-weight:700; cursor:pointer;" onclick="toggleExpansionMateriaPromocion('promGeneral', '${escaparHtmlGrilla(nombreHoja)}')" title="Haz clic para expandir 1°C y 2°C">Anual</th>
+              `}
             </tr>
           </thead>
           <tbody>
@@ -8332,14 +8394,15 @@ function dibujarContenidoGrillaControlPromocion(formDiv, nombreHoja, datosProm) 
     const p2GenDesap = !isNaN(p2GenNum) && p2GenNum < 6.0;
 
     let celdaPromAnual = '';
+    const clickGenAttr = `onclick="toggleExpansionMateriaPromocion('promGeneral', '${escaparHtmlGrilla(nombreHoja)}')" style="cursor:pointer;"`;
     if (!tieneDesaprobadas && al.promGeneral !== '') {
       const numAnual = Number(String(al.promGeneral).replace(/,/g, '.'));
       const claseColorAnual = (!isNaN(numAnual) && numAnual >= 6.0) ? 'cell-aprobado-prom' : 'cell-desaprobado';
       // Aprobó todas las materias: coincide 100% con el PROM. ANUAL de la Planilla de Promoción y se pinta en verde
-      celdaPromAnual = `<td class="cell-prom-general ${claseColorAnual}" title="Promedio Anual Oficial en Planilla de Promoción: ${escaparHtmlGrilla(al.promGeneral)}">${escaparHtmlGrilla(al.promGeneral)}</td>`;
+      celdaPromAnual = `<td class="cell-prom-general ${claseColorAnual}" ${clickGenAttr} title="Promedio Anual Oficial en Planilla de Promoción: ${escaparHtmlGrilla(al.promGeneral)} (1°C: ${al.promGeneral1C || '-'} | 2°C: ${al.promGeneral2C || '-'})">${escaparHtmlGrilla(al.promGeneral)}</td>`;
     } else {
       // Si en cualquier materia algún cuatrimestre o el promedio es menor a 6 (o falta nota), el Promedio Anual queda vacío
-      celdaPromAnual = `<td class="cell-prom-general" title="Queda vacío porque tiene materia(s) sin aprobar (< 6.00 o sin calificación)."></td>`;
+      celdaPromAnual = `<td class="cell-prom-general" ${clickGenAttr} title="Queda vacío porque tiene materia(s) sin aprobar (< 6.00 o sin calificación). Haz clic para expandir/contraer."></td>`;
     }
 
     html += `
@@ -8352,15 +8415,21 @@ function dibujarContenidoGrillaControlPromocion(formDiv, nombreHoja, datosProm) 
         </td>
         ${materiasConfig.map(m => {
           const res = al[m.key];
-          return (
-            renderCeldaNota(res.p1, res.p1Desaprobado) +
-            renderCeldaNota(res.p2, res.p2Desaprobado) +
-            renderCeldaPromArea(res)
-          );
+          const isExp = expandidas.has(m.key);
+          if (isExp) {
+            return (
+              renderCeldaNota(res.p1, res.p1Desaprobado) +
+              renderCeldaNota(res.p2, res.p2Desaprobado) +
+              renderCeldaPromArea(res, m.key)
+            );
+          }
+          return renderCeldaPromArea(res, m.key);
         }).join('')}
-        ${renderCeldaNota(al.promGeneral1C, p1GenDesap)}
-        ${renderCeldaNota(al.promGeneral2C, p2GenDesap)}
-        ${celdaPromAnual}
+        ${genExpandido ? (
+          renderCeldaNota(al.promGeneral1C, p1GenDesap) +
+          renderCeldaNota(al.promGeneral2C, p2GenDesap) +
+          celdaPromAnual
+        ) : celdaPromAnual}
       </tr>
     `;
   });
@@ -8375,6 +8444,38 @@ function dibujarContenidoGrillaControlPromocion(formDiv, nombreHoja, datosProm) 
   formDiv.innerHTML = html;
   formDiv.setAttribute('data-prom-rendered', 'true');
 }
+
+window.toggleExpansionMateriaPromocion = function(keyMateria, nombreHoja) {
+  if (!(window._materiasExpandidasPromocion instanceof Set)) {
+    window._materiasExpandidasPromocion = new Set();
+  }
+  if (window._materiasExpandidasPromocion.has(keyMateria)) {
+    window._materiasExpandidasPromocion.delete(keyMateria);
+  } else {
+    window._materiasExpandidasPromocion.add(keyMateria);
+  }
+  const formDiv = document.getElementById(`form-${String(nombreHoja || 'PLANILLA_PROMOCION').replace(/\s+/g, '_')}`);
+  if (formDiv && window._ultimosDatosPromocionCurso) {
+    dibujarContenidoGrillaControlPromocion(formDiv, nombreHoja, window._ultimosDatosPromocionCurso);
+  }
+};
+
+window.toggleTodasMateriasPromocion = function(nombreHoja) {
+  const todas = ['resLeng', 'resMat', 'resSoc', 'resNat', 'resEf', 'resArt', 'resIng', 'promGeneral'];
+  if (!(window._materiasExpandidasPromocion instanceof Set)) {
+    window._materiasExpandidasPromocion = new Set();
+  }
+  const estanTodas = todas.every(k => window._materiasExpandidasPromocion.has(k));
+  if (estanTodas) {
+    window._materiasExpandidasPromocion.clear();
+  } else {
+    todas.forEach(k => window._materiasExpandidasPromocion.add(k));
+  }
+  const formDiv = document.getElementById(`form-${String(nombreHoja || 'PLANILLA_PROMOCION').replace(/\s+/g, '_')}`);
+  if (formDiv && window._ultimosDatosPromocionCurso) {
+    dibujarContenidoGrillaControlPromocion(formDiv, nombreHoja, window._ultimosDatosPromocionCurso);
+  }
+};
 
 window.cambiarOrdenGrillaPromocion = function(nuevoModo, nombreHoja) {
   window._modoOrdenTablaPromocion = nuevoModo;
