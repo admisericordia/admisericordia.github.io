@@ -3718,12 +3718,17 @@ function escaparHtmlGrilla(valor) {
 
 function seleccionarAlumnoEnGrilla(formDiv, dni, fila) {
     if (!dni) return;
+    const dniCambio = String(window.dniAlumnoActual || '') !== String(dni);
     selectAlumno.value = dni;
     window.dniAlumnoActual = dni;
     habilitarSelect(selectAlumno, true);
-    if (typeof M !== 'undefined' && M.FormSelect) {
-        // PERF: No destruimos ni reinicializamos FormSelect aquí, porque el DOM ya está generado
-        // y solo estamos cambiando el valor seleccionado, lo cual se actualiza visualmente abajo.
+    if (dniCambio && cursoCompleto && Array.isArray(cursoCompleto.sheetOrder)) {
+        cursoCompleto.sheetOrder.forEach(nombreHoja => {
+            if (nombreHoja === "DATOS") {
+                const formDatos = document.getElementById(`form-${nombreHoja.replace(/\s+/g, '_')}`);
+                if (formDatos) formDatos.innerHTML = '';
+            }
+        });
     }
     const selectorVisible = selectAlumno.parentElement &&
         selectAlumno.parentElement.querySelector('input.select-dropdown');
@@ -4200,9 +4205,13 @@ function cargarDatosDeAlumno() {
     if (btnGuardar && contenedorOriginalGuardar && btnGuardar.parentElement !== contenedorOriginalGuardar) {
         contenedorOriginalGuardar.appendChild(btnGuardar);
     }
+    const esPlanillaEspecialAct = esPlanillaEspecialSeleccionada();
     cursoCompleto.sheetOrder.forEach(nombreHoja => {
         const esPromHoja = String(nombreHoja || '').toUpperCase().replace(/[\s_\-]+/g, '').includes('PROMOCION');
-        if (nombreHoja !== "SISTEMA_AUDITORIA" && !esPromHoja) {
+        // En planillas especiales las hojas de notas son grillas completas de todos los alumnos (no vistas individuales),
+        // por lo que no se deben borrar al cambiar el alumno seleccionado.
+        const esGrillaEspecial = esPlanillaEspecialAct && nombreHoja !== "DATOS" && !esPromHoja;
+        if (nombreHoja !== "SISTEMA_AUDITORIA" && !esPromHoja && !esGrillaEspecial) {
             const formDiv = document.getElementById(`form-${nombreHoja.replace(/\s+/g, '_')}`);
             if (formDiv) formDiv.innerHTML = ''; 
         }
@@ -4265,6 +4274,16 @@ function cargarDatosDeAlumno() {
     const hojaActiva = selectHoja.value;
     const esHojaActivaPromocion = String(hojaActiva || '').toUpperCase().replace(/[\s_\-]+/g, '').includes('PROMOCION');
     if (hojaActiva && hojaActiva !== "SISTEMA_AUDITORIA") {
+        if (esHojaActivaPromocion) {
+            document.querySelectorAll('tr[data-prom-row-dni]').forEach(tr => {
+                tr.classList.toggle('prom-row-active', tr.getAttribute('data-prom-row-dni') === String(dni));
+            });
+        }
+        if (esPlanillaEspecialAct) {
+            document.querySelectorAll('.esp-grid tbody tr').forEach(tr => {
+                tr.classList.toggle('esp-grid-row-active', tr.getAttribute('data-grid-row-dni') === String(dni));
+            });
+        }
         const esBoletinActivo = hojaActiva.toUpperCase().includes("BOLETIN");
         // 🚀 PERF: Renderizado lazy. Ya no pre-renderizamos todas las hojas ocultas.
         // Los promedios se alimentarán de la memoria o se calcularán de forma diferida.
@@ -8494,17 +8513,25 @@ window.recargarGrillaControlPromocion = function(nombreHoja) {
 
 window.seleccionarAlumnoDesdeTablaPromocion = function(dni) {
   if (!dni || !selectAlumno) return;
+  const dniAnterior = window.dniAlumnoActual;
+  if (String(dniAnterior || '') === String(dni) && String(selectAlumno.value || '') === String(dni)) {
+    document.querySelectorAll('tr[data-prom-row-dni]').forEach(tr => {
+      tr.classList.toggle('prom-row-active', tr.getAttribute('data-prom-row-dni') === String(dni));
+    });
+    return;
+  }
   selectAlumno.value = dni;
-  window.dniAlumnoActual = dni;
   const selectorVisible = selectAlumno.parentElement && selectAlumno.parentElement.querySelector('input.select-dropdown');
   const opcionSeleccionada = selectAlumno.options[selectAlumno.selectedIndex];
   if (selectorVisible && opcionSeleccionada) {
     selectorVisible.value = opcionSeleccionada.textContent;
   }
+  // Disparar el evento 'change' de selectAlumno para que guarde cambios pendientes (si los hubiera),
+  // limpie las demás áreas renderizadas (Datos, Matemática, Lengua, Boletín, etc.) y cargue al nuevo alumno
+  selectAlumno.dispatchEvent(new Event('change'));
   document.querySelectorAll('tr[data-prom-row-dni]').forEach(tr => {
     tr.classList.toggle('prom-row-active', tr.getAttribute('data-prom-row-dni') === String(dni));
   });
-  actualizarEstadoHojasSidebar();
 };
 
 // ============================================================================
@@ -9871,7 +9898,25 @@ function actualizarContadorSidebar() {
     if (!select || !divContador || !cursoCompleto) return;
 
     if (esPlanillaEspecialSeleccionada()) {
-        const filasGrilla = document.querySelectorAll('.esp-grid tbody tr').length;
+        let filasGrilla = document.querySelectorAll('.esp-grid tbody tr').length;
+        if (filasGrilla === 0) {
+            filasGrilla = document.querySelectorAll('.prom-ctrl-table tbody tr').length;
+        }
+        if (filasGrilla === 0 && Array.isArray(cursoCompleto.students)) {
+            const hojaEsp = typeof obtenerHojaOrdenEspecial === 'function' ? obtenerHojaOrdenEspecial(cursoCompleto) : 'NOTAS_ÁREAS_ESPECIALES';
+            filasGrilla = cursoCompleto.students.filter(alumno => {
+                if (typeof obtenerNumeroOrdenEspecial === 'function' && obtenerNumeroOrdenEspecial(alumno, hojaEsp) === Number.MAX_SAFE_INTEGER) {
+                    return false;
+                }
+                const datos = (alumno.datosHojas && alumno.datosHojas.DATOS) || {};
+                const oculto = String(obtenerValorCampo(datos, 'OCULTO') || '').toUpperCase().trim();
+                const estado = obtenerValorCampo(datos, 'ACTIVOS') !== undefined
+                    ? obtenerValorCampo(datos, 'ACTIVOS')
+                    : (obtenerValorCampo(datos, 'ACTIVO') !== undefined ? obtenerValorCampo(datos, 'ACTIVO') : obtenerValorCampo(datos, 'ESTADO'));
+                const activo = estado === undefined || ['TRUE', 'VERDADERO', 'SI', 'SÍ', '1'].includes(String(estado).toUpperCase().trim());
+                return !['SI', 'SÍ', 'TRUE'].includes(oculto) && activo;
+            }).length;
+        }
         const textoGrilla = document.getElementById('esp-grid-total-alumnos');
         if (textoGrilla) textoGrilla.textContent = `${filasGrilla} alumnos`;
 
