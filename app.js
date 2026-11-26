@@ -15732,18 +15732,45 @@ function renderizarResumenEstadoActualAlumno(filtroHoja) {
     const califs = _estadoHistorialAlumnoModal.calificacionesActuales || [];
     const hojaReferencia = filtroHoja || (typeof selectHoja !== 'undefined' && selectHoja && selectHoja.value && selectHoja.value !== 'SISTEMA_AUDITORIA' ? selectHoja.value : 'DATOS');
 
+    const obtenerPrioridadCampoHistorial = (clave) => {
+        const kNorm = String(clave || '')
+            .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+            .toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (['NRO', 'NUMERO', 'N', 'NO', 'ORDEN', 'NUMERODEORDEN'].includes(kNorm)) return 1;
+        if (kNorm === 'DNI' || kNorm.includes('DOCUMENTO')) return 2;
+        if (kNorm === 'NOMBRE' || kNorm === 'NOMBRES') return 3;
+        if (kNorm === 'APELLIDO' || kNorm === 'APELLIDOS') return 4;
+        if (kNorm === 'APELLIDOYNOMBRE' || kNorm === 'ALUMNO') return 5;
+        if (kNorm.includes('GRADO')) return 6;
+        if (kNorm.includes('SECCION')) return 7;
+        if (['ESTADO', 'ACTIVO', 'ACTIVOS', 'OCULTO'].includes(kNorm)) return 90;
+        if (kNorm.includes('PROM') || kNorm.includes('FINAL')) return 80;
+        return 50;
+    };
+
     if (String(hojaReferencia).toUpperCase() === 'DATOS') {
         const califDatos = califs.find(c => String(c.nombre_hoja).toUpperCase() === 'DATOS');
         const extras = (califDatos && califDatos.valores) ? califDatos.valores : {};
+        const nroVal = extras['Nro.'] || extras['NRO.'] || extras['NRO'] || extras['N°'] || '-';
+        const gradoVal = extras['GRADO'] || extras['Grado'] || '-';
+        const seccionVal = extras['SECCION'] || extras['SECCIÓN'] || extras['Sección'] || '-';
         const items = [
-            { k: 'APELLIDO', v: alDb ? alDb.apellido : '-' },
-            { k: 'NOMBRE', v: alDb ? alDb.nombre : '-' },
+            { k: 'Nro.', v: nroVal },
+            { k: 'DNI', v: dni || (alDb ? alDb.dni : '-') },
+            { k: 'NOMBRE', v: alDb ? alDb.nombre : (extras['NOMBRE'] || '-') },
+            { k: 'APELLIDO', v: alDb ? alDb.apellido : (extras['APELLIDO'] || '-') },
+            { k: 'GRADO', v: gradoVal },
+            { k: 'SECCION', v: seccionVal },
             { k: 'SEXO', v: alDb ? alDb.sexo : '-' },
             { k: 'FECHA NAC.', v: alDb ? alDb.fecha_nacimiento : '-' },
             { k: 'ACTIVO', v: alDb && alDb.activo === false ? 'Inactivo' : 'Activo' }
         ];
-        Object.entries(extras).slice(0, 4).forEach(([k, v]) => {
-            if (v) items.push({ k, v });
+        const clavesYaIncluidas = new Set(['NRO', 'DNI', 'NOMBRE', 'APELLIDO', 'GRADO', 'SECCION', 'SEXO', 'FECHANAC', 'FECHANACIMIENTO', 'FECHADENAC', 'ACTIVO', 'ACTIVOS', 'ESTADO', '_ROWINDEX']);
+        Object.entries(extras).forEach(([k, v]) => {
+            const kLim = String(k).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+            if (v && !clavesYaIncluidas.has(kLim) && items.length < 13) {
+                items.push({ k, v });
+            }
         });
         contEstadoActual.innerHTML = `
             <div style="background: #ede7f6; border: 1px solid #d1c4e9; border-radius: 10px; padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
@@ -15777,7 +15804,9 @@ function renderizarResumenEstadoActualAlumno(filtroHoja) {
         return;
     }
 
-    const pares = Object.entries(califHoja.valores).filter(([k, v]) => k !== '_rowIndex' && String(v ?? '').trim() !== '');
+    const pares = Object.entries(califHoja.valores)
+        .filter(([k, v]) => k !== '_rowIndex' && String(v ?? '').trim() !== '')
+        .sort((a, b) => obtenerPrioridadCampoHistorial(a[0]) - obtenerPrioridadCampoHistorial(b[0]));
     contEstadoActual.innerHTML = `
         <div style="background: #ede7f6; border: 1px solid #d1c4e9; border-radius: 10px; padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
             <div style="font-size: 0.82rem; color: #311b92; font-weight: 700; display: flex; align-items: center; gap: 6px;">
