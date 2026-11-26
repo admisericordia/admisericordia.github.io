@@ -310,8 +310,12 @@ function obtenerGradoPlanillaParaPdf(nombrePlanilla) {
 
 function construirTituloPdfHoja(tituloBase, nombreHoja, nombrePlanilla) {
     if (!String(nombreHoja || '').toUpperCase().includes('ESPECIAL')) return tituloBase;
-    const gradoPlanilla = obtenerGradoPlanillaParaPdf(nombrePlanilla);
-    return gradoPlanilla ? `${tituloBase} - ${gradoPlanilla}` : tituloBase;
+    const nomPlan = String(nombrePlanilla || (typeof window !== 'undefined' && window.currentPlanillaNombre) || '').trim();
+    const info = typeof extraerGradoYSeccionGlobal === 'function' ? extraerGradoYSeccionGlobal(nomPlan) : {};
+    const gradoPlanilla = obtenerGradoPlanillaParaPdf(nomPlan);
+    const esSegundo = Boolean(info.esSegundoCuatri === 1 || (typeof esPlanillaSegundoCuatrimestreSeleccionada === 'function' && esPlanillaSegundoCuatrimestreSeleccionada(nomPlan)));
+    const textoCuatri = esSegundo ? '2° Cuatrimestre' : '1° Cuatrimestre';
+    return gradoPlanilla ? `${tituloBase} - ${gradoPlanilla} (${textoCuatri})` : `${tituloBase} (${textoCuatri})`;
 }
 
 function updateInternetStatusUI(isOnline, reason = '') {
@@ -1050,6 +1054,9 @@ const CONFIG_MATERIAS = [
 function obtenerInfoHoja(name) {
     const upperName = name.toUpperCase();
     if (upperName === "SISTEMA_AUDITORIA") return { icono: 'security', nombre: "Auditoría de Cambios" };
+    if (upperName.includes('PROMOCION') && typeof esPlanillaEspecialSeleccionada === 'function' && esPlanillaEspecialSeleccionada()) {
+        return { icono: 'assessment', nombre: 'Promedios 1° y 2° Cuatr.' };
+    }
     const config = CONFIG_MATERIAS.find(c => upperName.includes(c.key));
     if (config) return { icono: config.icono, nombre: config.nombre };
     return { icono: 'insert_drive_file', nombre: name.replace(/_/g, ' ') };
@@ -2809,7 +2816,7 @@ async function consultarCursoEnSupabase(identificadorPlanilla, correo) {
         const esSegundoCuatri = esPlanillaSegundoCuatrimestreSeleccionada(planilla.nombre);
         if (!esSegundoCuatri) {
             sheetOrder = sheetOrder.filter(h => !String(h).toUpperCase().replace(/[\s_\-]+/g, '').includes('PROMOCION'));
-        } else if (!esEspecial && !sheetOrder.some(h => String(h).toUpperCase().replace(/[\s_\-]+/g, '').includes('PROMOCION'))) {
+        } else if (!sheetOrder.some(h => String(h).toUpperCase().replace(/[\s_\-]+/g, '').includes('PROMOCION'))) {
             sheetOrder.push('PLANILLA_PROMOCION');
         }
 
@@ -3947,8 +3954,18 @@ function renderizarHojaEspecifica(nombreHoja, dni) {
 
     const sheetConfig = cursoCompleto.sheets[nombreHoja];
     const studentData = alumno.datosHojas[nombreHoja] || {};
-    const headers = sheetConfig.allHeaders || [];
-    const editableFields = sheetConfig.editableFields || [];
+    const headers = sheetConfig ? (sheetConfig.allHeaders || []) : [];
+    const editableFields = sheetConfig ? (sheetConfig.editableFields || []) : [];
+
+    const esPlanillaPromocion = String(nombreHoja || '').toUpperCase().replace(/[\s_\-]+/g, '').includes('PROMOCION');
+    if (esPlanillaPromocion) {
+        if (esPlanillaEspecialSeleccionada()) {
+            renderizarGrillaControlPromocionEspecial(formDiv, nombreHoja);
+        } else {
+            renderizarGrillaControlPromocion(formDiv, nombreHoja);
+        }
+        return;
+    }
 
     if (esPlanillaEspecialSeleccionada() && nombreHoja !== 'DATOS') {
         renderizarGrillaEspecial(formDiv, nombreHoja);
@@ -3976,22 +3993,6 @@ function renderizarHojaEspecifica(nombreHoja, dni) {
             Haz clic en el botón inferior para abrir la planilla completa en formato PDF.</p>
             <button class="waves-effect waves-light btn-large red darken-3" onclick="abrirModalPdf(this, '${nombreHoja}')" style="margin-top: 20px;">
                 <i class="material-icons left">download</i>Visualizar en PDF
-            </button>
-        </div></div>`;
-        formDiv.innerHTML = htmlContent;
-        return;
-    }
-
-    const esPlanillaPromocion = String(nombreHoja || '').toUpperCase().replace(/[\s_\-]+/g, '').includes('PROMOCION');
-    if (esPlanillaPromocion) {
-        htmlContent += `
-        <div class="col s12 center-align" style="margin-top: 40px; margin-bottom: 40px;">
-            <i class="material-icons" style="font-size: 4rem; color: #1565c0;">assignment_turned_in</i>
-            <h5 style="color: #424242;">Planilla Oficial de Promoción Anual</h5>
-            <p style="color: #757575; max-width: 450px; margin: 10px auto;">Esta sección consolida la promoción y calificaciones finales de los alumnos del curso.
-            Haz clic en el botón inferior para abrir o exportar el documento oficial en formato PDF.</p>
-            <button class="waves-effect waves-light btn-large blue darken-3" onclick="abrirModalPdf(this, '${nombreHoja}')" style="margin-top: 20px;">
-                <i class="material-icons left">picture_as_pdf</i>Visualizar Planilla de Promoción
             </button>
         </div></div>`;
         formDiv.innerHTML = htmlContent;
@@ -4200,7 +4201,8 @@ function cargarDatosDeAlumno() {
         contenedorOriginalGuardar.appendChild(btnGuardar);
     }
     cursoCompleto.sheetOrder.forEach(nombreHoja => {
-        if (nombreHoja !== "SISTEMA_AUDITORIA") {
+        const esPromHoja = String(nombreHoja || '').toUpperCase().replace(/[\s_\-]+/g, '').includes('PROMOCION');
+        if (nombreHoja !== "SISTEMA_AUDITORIA" && !esPromHoja) {
             const formDiv = document.getElementById(`form-${nombreHoja.replace(/\s+/g, '_')}`);
             if (formDiv) formDiv.innerHTML = ''; 
         }
@@ -4261,6 +4263,7 @@ function cargarDatosDeAlumno() {
     }
 
     const hojaActiva = selectHoja.value;
+    const esHojaActivaPromocion = String(hojaActiva || '').toUpperCase().replace(/[\s_\-]+/g, '').includes('PROMOCION');
     if (hojaActiva && hojaActiva !== "SISTEMA_AUDITORIA") {
         const esBoletinActivo = hojaActiva.toUpperCase().includes("BOLETIN");
         // 🚀 PERF: Renderizado lazy. Ya no pre-renderizamos todas las hojas ocultas.
@@ -4273,20 +4276,26 @@ function cargarDatosDeAlumno() {
     }
 
     const esEspecial = esPlanillaEspecialSeleccionada();
-    if (btnAnterior && btnAnterior.parentElement) {
-        btnAnterior.parentElement.style.display = esEspecial ? 'none' : '';
-    }
-    if (btnSiguiente && btnSiguiente.parentElement) {
-        btnSiguiente.parentElement.style.display = esEspecial ? 'none' : '';
-    }
-    if (btnGuardar && btnGuardar.parentElement) {
-        btnGuardar.parentElement.classList.toggle('s12', esEspecial);
-        btnGuardar.parentElement.classList.toggle('s4', !esEspecial);
-        btnGuardar.parentElement.style.width = esEspecial ? 'auto' : '';
-    }
-    if (saveButtonContainer) {
-        saveButtonContainer.style.display = esEspecial ? 'flex' : 'block';
-        saveButtonContainer.style.justifyContent = esEspecial ? 'flex-end' : '';
+    if (esHojaActivaPromocion) {
+        if (btnAnterior && btnAnterior.parentElement) btnAnterior.parentElement.style.display = 'none';
+        if (btnSiguiente && btnSiguiente.parentElement) btnSiguiente.parentElement.style.display = 'none';
+        if (saveButtonContainer) saveButtonContainer.style.display = 'none';
+    } else {
+        if (btnAnterior && btnAnterior.parentElement) {
+            btnAnterior.parentElement.style.display = esEspecial ? 'none' : '';
+        }
+        if (btnSiguiente && btnSiguiente.parentElement) {
+            btnSiguiente.parentElement.style.display = esEspecial ? 'none' : '';
+        }
+        if (btnGuardar && btnGuardar.parentElement) {
+            btnGuardar.parentElement.classList.toggle('s12', esEspecial);
+            btnGuardar.parentElement.classList.toggle('s4', !esEspecial);
+            btnGuardar.parentElement.style.width = esEspecial ? 'auto' : '';
+        }
+        if (saveButtonContainer) {
+            saveButtonContainer.style.display = esEspecial ? 'flex' : 'block';
+            saveButtonContainer.style.justifyContent = esEspecial ? 'flex-end' : '';
+        }
     }
     actualizarEstadoHojasSidebar();
     aplicarEstadoInactivoVisual();
@@ -4998,6 +5007,9 @@ function ejecutarGuardado(nombreHoja, accionSiguiente = null) {
                     }
                     
                     sincronizarAlumnoActualConFormulario();
+                    if (typeof invalidarVistaPromocionEnMemoria === 'function') {
+                        invalidarVistaPromocionEnMemoria();
+                    }
                     if (window.dniAlumnoActual === dni) {
                         const nombreBoletin = obtenerNombreHojaBoletin();
                         if (nombreBoletin) actualizarBoletinDesdeDOM(nombreBoletin);
@@ -5373,6 +5385,9 @@ function guardarCambiosGrillaConEndpointActual(cambios, correo, spreadsheetId, o
         });
 
         cambiosPendientes = cambiosGrillaEspecial.size > 0;
+        if (typeof invalidarVistaPromocionEnMemoria === 'function') {
+            invalidarVistaPromocionEnMemoria();
+        }
         if (cambiosPendientes) {
             guardadoGrillaOperacionId = null;
             if (btnGuardar) {
@@ -6022,6 +6037,9 @@ function ejecutarGuardadoLote(accionSiguiente = null, dniSeleccionado = null, ho
                 }
                 
                 sincronizarAlumnoActualConFormulario();
+                if (typeof invalidarVistaPromocionEnMemoria === 'function') {
+                    invalidarVistaPromocionEnMemoria();
+                }
 
                 if (currentSpreadsheetId && cursoCompleto) {
                     const cacheKey = 'misericordia_data_' + currentSpreadsheetId;
@@ -6569,7 +6587,11 @@ async function descargarPdfHoja(btnElement, nombreHoja, orientacion, tamañoPape
     }
 
     if (esPlanillaPromocion) {
-      generarPdfPlanillaPromocionJsPdf(btnElement, nombreHojaVisible, orientacion || 'vertical', tamañoPapel || 'LEGAL', ventanaVisor);
+      if (typeof esPlanillaEspecialSeleccionada === 'function' && esPlanillaEspecialSeleccionada()) {
+        generarPdfControlPromocionEspecial(btnElement, nombreHojaVisible, ventanaVisor);
+      } else {
+        generarPdfPlanillaPromocionJsPdf(btnElement, nombreHojaVisible, orientacion || 'vertical', tamañoPapel || 'LEGAL', ventanaVisor);
+      }
       return;
     }
 
@@ -7356,94 +7378,61 @@ function generarPdfCalificacionesConsolidadasJsPdf(btnElement, nombreHoja, orien
   }
 }
 
-async function generarPdfPlanillaPromocionJsPdf(btnElement, nombreHoja, orientacion, tamañoPapel, ventanaVisor) {
-  const iconoOriginal = btnElement ? btnElement.innerHTML : '';
-  if (btnElement) {
-    btnElement.disabled = true;
-    btnElement.innerHTML = '<i class="material-icons">hourglass_empty</i>';
-  }
+// ============================================================================
+// MOTOR UNIFICADO DE PROMOCIÓN ANUAL Y GRILLA DE CONTROL DE PROMEDIOS (1°C / 2°C / PROM)
+// ============================================================================
+window._cacheHermanoPromocion = {};
 
-  const jsPdfLib = (window.jspdf && window.jspdf.jsPDF) || window.jsPDF;
-  if (!jsPdfLib || typeof jsPdfLib !== 'function') {
-    console.warn("jsPDF no disponible en cliente, recurriendo a servidor fallback...");
-    if (typeof generarPdfEnServidorFallback === 'function') {
-      generarPdfEnServidorFallback(btnElement, nombreHoja, orientacion, tamañoPapel, ventanaVisor);
-    }
-    return;
-  }
-
-  try {
-    M.toast({ html: '⚡ Generando planilla de promoción anual (ambos cuatrimestres)...', classes: 'blue darken-2', displayLength: 2500 });
-
-    const cursoDatosPdf = cursoCompleto;
-    if (!cursoDatosPdf || !Array.isArray(cursoDatosPdf.students)) {
-      throw new Error('No se encontraron los datos del curso para generar la planilla de promoción.');
-    }
-
-    // 1. Configurar documento (Portrait Legal estricto conforme al formato oficial ministerial)
-    const doc = new jsPdfLib({
-      orientation: 'portrait',
-      unit: 'pt',
-      format: 'legal'
-    });
-
-    const pageWidth = doc.internal.pageSize.getWidth(); // 612 pt
-    const pageHeight = doc.internal.pageSize.getHeight(); // 1008 pt
-    const margenLateral = 16;
-    const anchoDisponible = pageWidth - (margenLateral * 2); // 580 pt
-
-    // 2. Extraer Título Institucional, Grado, Sección, Turno y Año
-    const nombreCurso = String((selectPlanilla && selectPlanilla.value) || '').trim();
-    const infoG = typeof extraerGradoYSeccionGlobal === 'function' ? extraerGradoYSeccionGlobal(nombreCurso) : {};
-    
-    const añoMatch = nombreCurso.match(/\b(202\d)\b/) || String(new Date().getFullYear()).match(/\b(202\d)\b/);
-    const añoTexto = añoMatch ? añoMatch[1] : String(new Date().getFullYear());
-    
-    let gradoTexto = '';
-    if (infoG.grado && infoG.grado !== 99) gradoTexto = `${infoG.grado}°`;
-    else gradoTexto = '4°';
-
-    const seccionTexto = infoG.seccion || 'A';
-    const turnoTexto = (seccionTexto.toUpperCase() >= 'G') ? 'TARDE' : 'MAÑANA';
-
-    // Línea 1: PLANILLA DE PROMOCIÓN AÑO    [AÑO]
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(10.5);
-    doc.setTextColor(0, 0, 0);
-    doc.text(`PLANILLA DE PROMOCIÓN AÑO    ${añoTexto}`, pageWidth / 2, 18, { align: 'center' });
-
-    // Línea 2: ESCUELA Nº 101 "Ntra. Sra. de la Misericordia"
-    doc.setFontSize(10);
-    const textoEscuela = 'ESCUELA Nº 101 "Ntra. Sra. de la Misericordia"';
-    doc.text(textoEscuela, pageWidth / 2, 30, { align: 'center' });
-
-    // Escudo Institucional (a la derecha del nombre de la escuela, tal como en el formato ministerial)
-    const imgLogo = document.querySelector('img[src*="escudo"]');
-    if (imgLogo && imgLogo.complete && imgLogo.naturalWidth > 0) {
-      try {
-        const textWidthEsc = doc.getTextWidth(textoEscuela);
-        const logoX = (pageWidth / 2) + (textWidthEsc / 2) + 12;
-        doc.addImage(imgLogo, 'PNG', logoX, 15, 14.4, 20);
-      } catch (eLogo) {
-        console.warn('Aviso: no se pudo dibujar el escudo en el PDF:', eLogo);
+function invalidarVistaPromocionEnMemoria() {
+  if (!cursoCompleto || !Array.isArray(cursoCompleto.sheetOrder)) return;
+  cursoCompleto.sheetOrder.forEach(h => {
+    if (String(h || '').toUpperCase().replace(/[\s_\-]+/g, '').includes('PROMOCION')) {
+      const formProm = document.getElementById(`form-${h.replace(/\s+/g, '_')}`);
+      if (formProm) {
+        formProm.removeAttribute('data-prom-rendered');
+        formProm.innerHTML = '';
       }
     }
+  });
+}
+window.invalidarVistaPromocionEnMemoria = invalidarVistaPromocionEnMemoria;
 
-    // Línea 3: GRADO: 4°    SECCIÓN: "A"    TURNO: MAÑANA    AÑO: 2026
-    doc.setFontSize(8.5);
-    const subEncabezado = `GRADO: ${gradoTexto}    SECCIÓN: "${seccionTexto}"    TURNO: ${turnoTexto}    AÑO: ${añoTexto}`;
-    doc.text(subEncabezado, pageWidth / 2, 42, { align: 'center' });
+async function obtenerDatosConsolidadosPromocionCurso(forzarRecargaHermano = false) {
+  const cursoDatosPdf = cursoCompleto;
+  if (!cursoDatosPdf || !Array.isArray(cursoDatosPdf.students)) {
+    throw new Error('No se encontraron los datos del curso para generar la planilla de promoción.');
+  }
 
-    // 3. Consultar datos del cuatrimestre hermano en Supabase para consolidar el año completo
-    let mapaCalifsHermano = {};
-    let sheetConfigsHermano = {};
-    let sheetOrderHermano = [];
-    let planillaHermana = null;
-    let hermanoDbId = null;
+  const nombreCurso = String((selectPlanilla && selectPlanilla.value) || window.currentPlanillaNombre || '').trim();
+  const infoG = typeof extraerGradoYSeccionGlobal === 'function' ? extraerGradoYSeccionGlobal(nombreCurso) : {};
 
+  const añoMatch = nombreCurso.match(/\b(202\d)\b/) || String(new Date().getFullYear()).match(/\b(202\d)\b/);
+  const añoTexto = añoMatch ? añoMatch[1] : String(new Date().getFullYear());
+
+  let gradoTexto = '';
+  if (infoG.grado && infoG.grado !== 99) gradoTexto = `${infoG.grado}°`;
+  else gradoTexto = '4°';
+
+  const seccionTexto = infoG.seccion || 'A';
+  const turnoTexto = (seccionTexto.toUpperCase() >= 'G') ? 'TARDE' : 'MAÑANA';
+
+  const cacheKeyHermano = `${window.currentPlanillaDbId || ''}_${currentSpreadsheetId || ''}_${nombreCurso}`;
+  let mapaCalifsHermano = {};
+  let sheetConfigsHermano = {};
+  let sheetOrderHermano = [];
+  let planillaHermana = null;
+  let hermanoDbId = null;
+
+  if (!forzarRecargaHermano && window._cacheHermanoPromocion && window._cacheHermanoPromocion[cacheKeyHermano]) {
+    const cachedH = window._cacheHermanoPromocion[cacheKeyHermano];
+    mapaCalifsHermano = cachedH.mapaCalifsHermano || {};
+    sheetConfigsHermano = cachedH.sheetConfigsHermano || {};
+    sheetOrderHermano = cachedH.sheetOrderHermano || [];
+    planillaHermana = cachedH.planillaHermana || null;
+    hermanoDbId = cachedH.hermanoDbId || null;
+  } else {
     try {
       if (typeof supabaseClient !== 'undefined' && supabaseClient) {
-        // Consultar directamente las planillas en Supabase para obtener el ID numérico real
         const { data: dbPlanillas } = await supabaseClient
           .from('planillas')
           .select('id, nombre, spreadsheet_id');
@@ -7453,15 +7442,15 @@ async function generarPdfPlanillaPromocionJsPdf(btnElement, nombreHoja, orientac
           const planillaActualSpreadsheetId = String(currentSpreadsheetId || '');
 
           planillaHermana = dbPlanillas.find(p => {
-            // Evitar coincidir con la planilla actual
             if (planillaActualDbId && Number(p.id) === Number(planillaActualDbId)) return false;
             if (planillaActualSpreadsheetId && (String(p.spreadsheet_id) === planillaActualSpreadsheetId || String(p.id) === planillaActualSpreadsheetId)) return false;
 
             const infoP = extraerGradoYSeccionGlobal(p.nombre);
+            const pEsEsp = Boolean(infoP.esEsp || (typeof esPlanillaEspecialSeleccionada === 'function' && esPlanillaEspecialSeleccionada(p.nombre)));
             return infoP.grado === infoG.grado &&
                    String(infoP.seccion).toUpperCase() === String(infoG.seccion).toUpperCase() &&
                    infoP.esSegundoCuatri !== infoG.esSegundoCuatri &&
-                   !infoP.esEsp;
+                   !pEsEsp;
           });
 
           if (planillaHermana && planillaHermana.id) {
@@ -7506,161 +7495,191 @@ async function generarPdfPlanillaPromocionJsPdf(btnElement, nombreHoja, orientac
             }
           });
         }
+
+        // Consolidar también áreas especiales del cuatrimestre hermano desde sus planillas ESP
+        try {
+          if (planillaHermana && planillaHermana.nombre && typeof parsePlanillaInfo === 'function') {
+            const infoHerm = parsePlanillaInfo(planillaHermana.nombre);
+            if (infoHerm.grado && infoHerm.seccion) {
+              const { data: todasEspH } = await supabaseClient
+                .from('planillas')
+                .select('id, nombre')
+                .ilike('nombre', '%ESP%')
+                .ilike('nombre', `%${infoHerm.grado}%`)
+                .ilike('nombre', `%${infoHerm.seccion}%`);
+
+              const espHermCorrespondientes = (todasEspH || []).filter(p => {
+                const info = parsePlanillaInfo(p.nombre);
+                return info.esEspecial && info.grado === infoHerm.grado && info.seccion === infoHerm.seccion && info.esSegundo === infoHerm.esSegundo && info.materia;
+              });
+
+              if (espHermCorrespondientes.length > 0) {
+                const espHIds = espHermCorrespondientes.map(p => p.id);
+                const { data: califsEspH } = await supabaseClient
+                  .from('calificaciones')
+                  .select('planilla_id, alumno_dni, valores')
+                  .in('planilla_id', espHIds)
+                  .ilike('nombre_hoja', '%ESPECIALES%');
+
+                if (Array.isArray(califsEspH) && califsEspH.length > 0) {
+                  const mapaMatPorIdH = {};
+                  espHermCorrespondientes.forEach(p => {
+                    mapaMatPorIdH[p.id] = parsePlanillaInfo(p.nombre).materia;
+                  });
+                  const nombreHojaEspH = sheetOrderHermano.find(h => /NOTAS_.*ESPECIALES/i.test(h)) || 'NOTAS_ÁREAS_ESPECIALES';
+                  const headersEspH = (sheetConfigsHermano[nombreHojaEspH] && sheetConfigsHermano[nombreHojaEspH].allHeaders) || [];
+
+                  califsEspH.forEach(c => {
+                    const rawDni = String(c.alumno_dni || '').trim();
+                    const cleanDni = rawDni.replace(/[^0-9]/g, '');
+                    const materia = mapaMatPorIdH[c.planilla_id];
+                    if (!rawDni || !materia) return;
+                    const nota = typeof extraerNotaFinalEspecial === 'function' ? extraerNotaFinalEspecial(c.valores) : '';
+                    if (!nota) return;
+
+                    const aplicarNotaEsp = (dKey) => {
+                      if (!dKey) return;
+                      if (!mapaCalifsHermano[dKey]) mapaCalifsHermano[dKey] = {};
+                      if (!mapaCalifsHermano[dKey][nombreHojaEspH]) mapaCalifsHermano[dKey][nombreHojaEspH] = {};
+                      const colEsp = (typeof mapearColumnaMateriaEspecial === 'function' && headersEspH.length > 0)
+                        ? mapearColumnaMateriaEspecial(headersEspH, materia, nombreHojaEspH)
+                        : null;
+                      const targetCol = colEsp || materia;
+                      if (!mapaCalifsHermano[dKey][nombreHojaEspH][targetCol]) {
+                        mapaCalifsHermano[dKey][nombreHojaEspH][targetCol] = nota;
+                      }
+                    };
+
+                    aplicarNotaEsp(rawDni);
+                    if (cleanDni && cleanDni !== rawDni) aplicarNotaEsp(cleanDni);
+                  });
+                }
+              }
+            }
+          }
+        } catch (errEspH) {
+          console.warn('Aviso consolidando áreas especiales del cuatrimestre hermano:', errEspH);
+        }
+
+        window._cacheHermanoPromocion[cacheKeyHermano] = {
+          mapaCalifsHermano,
+          sheetConfigsHermano,
+          sheetOrderHermano,
+          planillaHermana,
+          hermanoDbId
+        };
       }
     } catch (errHermano) {
       console.warn("Aviso: no se pudieron cargar calificaciones del cuatrimestre hermano:", errHermano);
     }
+  }
 
-    // Identificar cuál conjunto corresponde al 1er Cuatrimestre y cuál al 2do Cuatrimestre
-    const esCursoActualSegundoCuatri = infoG.esSegundoCuatri === 1;
+  const esCursoActualSegundoCuatri = infoG.esSegundoCuatri === 1;
 
-    // Helper: cálculo estricto de promedio de un área en un objeto de hoja
-    const calcularPromedioEstrictoHoja = (datosHoja, cfgHoja, nombreHoja) => {
-      if (!datosHoja) return '';
-      const headers = (cfgHoja && cfgHoja.allHeaders && cfgHoja.allHeaders.length > 0)
-        ? cfgHoja.allHeaders
-        : Object.keys(datosHoja);
-      let sumaCentavos = 0;
-      let cantidad = 0;
-      headers.forEach(h => {
-        if (typeof esCabeceraNotaRequerida === 'function' ? esCabeceraNotaRequerida(h, nombreHoja) : true) {
-          const raw = String(datosHoja[h] || '').trim().replace(/,/g, '.');
-          if (raw !== '' && !isNaN(Number(raw))) {
-            const num = Number(raw);
-            if (num > 0) {
-              sumaCentavos += Math.round(num * 100);
-              cantidad++;
-            }
-          }
-        }
-      });
-
-      if (cantidad > 0) {
-        return (Math.trunc(sumaCentavos / cantidad + 1e-9) / 100).toFixed(2);
-      }
-
-      // Fallback a columna PROMEDIO si no hay columnas individuales evaluadas
-      for (const [k, v] of Object.entries(datosHoja)) {
-        const kUp = String(k).toUpperCase().trim();
-        if ((kUp.includes('PROM') || kUp.includes('FINAL')) && !kUp.includes('GENERAL')) {
-          const raw = String(v || '').trim().replace(/,/g, '.');
-          if (raw !== '' && !isNaN(Number(raw)) && Number(raw) > 0) {
-            return (Math.trunc(Number(raw) * 100 + 1e-9) / 100).toFixed(2);
+  // Helper: cálculo estricto de promedio de un área en un objeto de hoja
+  const calcularPromedioEstrictoHoja = (datosHoja, cfgHoja, nombreHoja) => {
+    if (!datosHoja) return '';
+    const headers = (cfgHoja && cfgHoja.allHeaders && cfgHoja.allHeaders.length > 0)
+      ? cfgHoja.allHeaders
+      : Object.keys(datosHoja);
+    let sumaCentavos = 0;
+    let cantidad = 0;
+    headers.forEach(h => {
+      if (typeof esCabeceraNotaRequerida === 'function' ? esCabeceraNotaRequerida(h, nombreHoja) : true) {
+        const raw = String(datosHoja[h] || '').trim().replace(/,/g, '.');
+        if (raw !== '' && !isNaN(Number(raw))) {
+          const num = Number(raw);
+          if (num > 0) {
+            sumaCentavos += Math.round(num * 100);
+            cantidad++;
           }
         }
       }
-      return '';
-    };
+    });
 
-    // Helper: buscar hoja y obtener su promedio
-    const obtenerPromedioMateria = (datosHojas, sheetConfigs, sheetOrderList, patron, excluidos = []) => {
-      if (!datosHojas) return '';
-      const nombreHojaMateria = (sheetOrderList || []).find(h => {
-        const u = h.toUpperCase();
-        if (excluidos.some(ex => u.includes(ex))) return false;
-        return u.includes(patron);
-      }) || '';
+    if (cantidad > 0) {
+      return (Math.trunc(sumaCentavos / cantidad + 1e-9) / 100).toFixed(2);
+    }
 
-      if (nombreHojaMateria && datosHojas[nombreHojaMateria]) {
-        return calcularPromedioEstrictoHoja(datosHojas[nombreHojaMateria], (sheetConfigs && sheetConfigs[nombreHojaMateria]) || {}, nombreHojaMateria);
+    // Fallback a columna PROMEDIO si no hay columnas individuales evaluadas
+    for (const [k, v] of Object.entries(datosHoja)) {
+      const kUp = String(k).toUpperCase().trim();
+      if ((kUp.includes('PROM') || kUp.includes('FINAL')) && !kUp.includes('GENERAL')) {
+        const raw = String(v || '').trim().replace(/,/g, '.');
+        if (raw !== '' && !isNaN(Number(raw)) && Number(raw) > 0) {
+          return (Math.trunc(Number(raw) * 100 + 1e-9) / 100).toFixed(2);
+        }
       }
+    }
+    return '';
+  };
 
-      // Buscar directamente en las claves existentes de datosHojas
-      const claveDirecta = Object.keys(datosHojas).find(h => {
-        const u = h.toUpperCase();
-        if (excluidos.some(ex => u.includes(ex))) return false;
-        return u.includes(patron);
-      });
-      if (claveDirecta && datosHojas[claveDirecta]) {
-        return calcularPromedioEstrictoHoja(datosHojas[claveDirecta], (sheetConfigs && sheetConfigs[claveDirecta]) || {}, claveDirecta);
-      }
-      return '';
-    };
+  // Helper: buscar hoja y obtener su promedio (con fallback a hojas de Boletín / Planillas Calif si la hoja de la materia no tiene notas desglosadas)
+  const obtenerPromedioMateria = (datosHojas, sheetConfigs, sheetOrderList, patron, excluidos = [], candidatosResumen = []) => {
+    if (!datosHojas) return '';
+    const listaExcluidos = [...excluidos, 'BOLETIN', 'DATOS', 'ASISTENCIA', 'CONDUCTA', 'PROMOCION', 'AUDITORIA'];
+    const nombreHojaMateria = (sheetOrderList || []).find(h => {
+      const u = h.toUpperCase();
+      if (listaExcluidos.some(ex => u.includes(ex))) return false;
+      return u.includes(patron);
+    }) || '';
 
-    // Helper: resolver campos de áreas especiales (Ed. Física, Artística, Inglés)
-    const obtenerNotaEspecial = (datosHojas, tipo) => {
-      if (!datosHojas) return '';
-      const todasHojas = Object.keys(datosHojas);
+    if (nombreHojaMateria && datosHojas[nombreHojaMateria]) {
+      const resHoja = calcularPromedioEstrictoHoja(datosHojas[nombreHojaMateria], (sheetConfigs && sheetConfigs[nombreHojaMateria]) || {}, nombreHojaMateria);
+      if (resHoja !== '') return resHoja;
+    }
 
-      const buscarEnHojas = (patronesHoja, patronesCol, excluirCol = []) => {
-        for (const h of todasHojas) {
-          const hUp = h.toUpperCase();
-          if (hUp.includes('BOLETIN') || hUp === 'DATOS') continue;
-          if (patronesHoja.some(p => hUp.includes(p))) {
-            const datosH = datosHojas[h] || {};
-            for (const col of Object.keys(datosH)) {
-              const colUp = col.toUpperCase().trim();
-              if (excluirCol.some(ex => colUp.includes(ex))) continue;
-              if (patronesCol.some(p => colUp.includes(p))) {
-                const val = String(datosH[col] || '').trim();
-                if (val !== '') return val;
+    const claveDirecta = Object.keys(datosHojas).find(h => {
+      const u = h.toUpperCase();
+      if (listaExcluidos.some(ex => u.includes(ex))) return false;
+      return u.includes(patron);
+    });
+    if (claveDirecta && datosHojas[claveDirecta]) {
+      const resClave = calcularPromedioEstrictoHoja(datosHojas[claveDirecta], (sheetConfigs && sheetConfigs[claveDirecta]) || {}, claveDirecta);
+      if (resClave !== '') return resClave;
+    }
+
+    // Fallback a hojas de BOLETIN o PLANILLAS_CALIF si el promedio ya fue consolidado allí
+    if (Array.isArray(candidatosResumen) && candidatosResumen.length > 0) {
+      for (const h of Object.keys(datosHojas)) {
+        const hUp = h.toUpperCase();
+        if (hUp.includes('BOLETIN') || hUp.includes('PLANILLAS_CALIF')) {
+          const datosH = datosHojas[h] || {};
+          for (const col of Object.keys(datosH)) {
+            const colNorm = String(col).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().trim();
+            if (colNorm.includes('COLOQUIO') || colNorm.includes('DIC ') || colNorm.includes('FINAL ') || colNorm.includes('DEF') || colNorm.includes('PRO3') || colNorm.includes('PR3')) continue;
+            if (candidatosResumen.some(c => colNorm === c || colNorm.includes(c))) {
+              const raw = String(datosH[col] || '').trim().replace(/,/g, '.');
+              const num = Number(raw);
+              if (raw !== '' && !isNaN(num) && num > 0) {
+                return (Math.trunc(num * 100 + 1e-9) / 100).toFixed(2);
               }
             }
           }
         }
-        return '';
-      };
-
-      if (tipo === 'ED_FISICA') {
-        const val = buscarEnHojas(['FISICA', 'FÍSICA', 'ESPECIAL'], ['FISICA', 'FÍSICA', 'ED. FISICA', 'ED. FÍSICA']);
-        return (val !== '' && !isNaN(Number(val.replace(/,/g, '.')))) ? formatearNotaADosDecimales(val) : val;
       }
-      if (tipo === 'ED_ARTISTICA') {
-        const valDirecto = buscarEnHojas(['ARTISTICA', 'ARTÍSTICA', 'ESPECIAL'], ['ARTISTICA', 'ARTÍSTICA']);
-        if (valDirecto !== '' && !isNaN(Number(valDirecto.replace(/,/g, '.')))) return formatearNotaADosDecimales(valDirecto);
+    }
 
-        // Promedio entre Música y Plástica
-        const valMusica = buscarEnHojas(['MUSICA', 'MÚSICA', 'ESPECIAL'], ['MUSICA', 'MÚSICA']);
-        const valPlastica = buscarEnHojas(['PLASTICA', 'PLÁSTICA', 'ESPECIAL'], ['PLASTICA', 'PLÁSTICA']);
-        const numMus = Number(String(valMusica).replace(/,/g, '.'));
-        const numPlas = Number(String(valPlastica).replace(/,/g, '.'));
-        const musValido = !isNaN(numMus) && numMus > 0;
-        const plasValido = !isNaN(numPlas) && numPlas > 0;
+    return '';
+  };
 
-        if (musValido && plasValido) {
-          return truncarPromedio((numMus + numPlas) / 2);
-        } else if (musValido) {
-          return truncarPromedio(numMus);
-        } else if (plasValido) {
-          return truncarPromedio(numPlas);
-        }
-        return valDirecto || '';
-      }
-      if (tipo === 'INGLES') {
-        const val = buscarEnHojas(['INGLES', 'INGLÉS', 'EXTRANJERA', 'ESPECIAL'], ['INGLES', 'INGLÉS', 'EXTRANJERA', 'IDIOMA']);
-        return (val !== '' && !isNaN(Number(val.replace(/,/g, '.')))) ? formatearNotaADosDecimales(val) : val;
-      }
-      return '';
-    };
+  // Helper: resolver campos de áreas especiales (Ed. Física, Artística, Inglés)
+  const obtenerNotaEspecial = (datosHojas, tipo) => {
+    if (!datosHojas) return '';
+    const todasHojas = Object.keys(datosHojas);
 
-    // Helper: obtener inasistencias y conducta
-    const obtenerInasistencia = (datosHojas, tipo) => {
-      if (!datosHojas) return '';
-      const todasHojas = Object.keys(datosHojas);
+    const buscarEnHojas = (patronesHoja, patronesCol, excluirCol = [], incluirBoletin = false) => {
       for (const h of todasHojas) {
         const hUp = h.toUpperCase();
-        if (tipo !== 'CONDUCTA' && tipo !== 'CONDICION' && hUp.includes('BOLETIN')) continue;
-        if (hUp.includes('ASISTENCIA') || hUp.includes('CONDUCTA') || hUp.includes('CALIF') || hUp.includes('BOLETIN') || hUp === 'DATOS') {
+        if (hUp === 'DATOS') continue;
+        if (!incluirBoletin && hUp.includes('BOLETIN')) continue;
+        if (patronesHoja.some(p => hUp.includes(p))) {
           const datosH = datosHojas[h] || {};
           for (const col of Object.keys(datosH)) {
             const colUp = col.toUpperCase().trim();
-            if (tipo === 'JUSTIFICADA' && ((colUp.includes('JUSTIFICA') && !colUp.includes('INJUSTIFICA')) || colUp === 'J')) {
-              const val = String(datosH[col] || '').trim();
-              if (val !== '') return val;
-            }
-            if (tipo === 'INJUSTIFICADA' && (colUp.includes('INJUSTIFICA') || colUp === 'I')) {
-              const val = String(datosH[col] || '').trim();
-              if (val !== '') return val;
-            }
-            if (tipo === 'CONDUCTA' && colUp.includes('CONDUCTA')) {
-              const val = String(datosH[col] || '').trim();
-              if (val !== '') return val;
-            }
-            if (tipo === 'CONDICION' && (colUp.includes('CONDICION') || colUp.includes('CONDICIÓN') || colUp === 'COND')) {
-              const val = String(datosH[col] || '').trim();
-              if (val !== '') return val;
-            }
-            if (tipo === 'OBSERVACIONES' && (colUp.includes('OBSERVACION') || colUp.includes('OBSERVACIONES') || colUp === 'OBS')) {
+            if (colUp.includes('COLOQUIO') || colUp.includes('DIC ') || colUp.includes('FINAL ') || colUp.includes('DEF') || colUp.includes('PRO3') || colUp.includes('PR3')) continue;
+            if (excluirCol.some(ex => colUp.includes(ex))) continue;
+            if (patronesCol.some(p => colUp.includes(p))) {
               const val = String(datosH[col] || '').trim();
               if (val !== '') return val;
             }
@@ -7670,238 +7689,1509 @@ async function generarPdfPlanillaPromocionJsPdf(btnElement, nombreHoja, orientac
       return '';
     };
 
-    // FÓRMULA OFICIAL DE PROMOCIÓN PARA CADA ÁREA:
-    // =IF(OR(prom materia 1 cuatrimestre < 6, prom. materia 2 cuatriestre < 6), "", promedio anual)
-    // Donde promedio anual es promedio(prom1 + prom2) truncado a 2 decimales
-    const calcularNotaPromocionArea = (p1Str, p2Str) => {
-      const s1 = String(p1Str || '').trim().replace(/,/g, '.');
-      const s2 = String(p2Str || '').trim().replace(/,/g, '.');
+    if (tipo === 'ED_FISICA') {
+      let val = buscarEnHojas(['FISICA', 'FÍSICA', 'ESPECIAL', 'CALIF'], ['FISICA', 'FÍSICA', 'ED. FISICA', 'ED. FÍSICA', 'ED_FISICA']);
+      if (!val) val = buscarEnHojas(['BOLETIN'], ['FISICA', 'FÍSICA'], ['PROMEDIO', 'PROM.', 'FINAL', 'COLOQUIO'], true);
+      return (val !== '' && !isNaN(Number(val.replace(/,/g, '.')))) ? formatearNotaADosDecimales(val) : val;
+    }
+    if (tipo === 'ED_ARTISTICA') {
+      const valDirecto = buscarEnHojas(['ARTISTICA', 'ARTÍSTICA', 'ESPECIAL', 'CALIF'], ['ARTISTICA', 'ARTÍSTICA']);
+      if (valDirecto !== '' && !isNaN(Number(valDirecto.replace(/,/g, '.')))) return formatearNotaADosDecimales(valDirecto);
 
-      // Si no hay ninguna nota en ninguno de los cuatrimestres (área no evaluada o no cursada)
-      if (s1 === '' && s2 === '') {
-        return { nota: '', desaprobada: false, evaluada: false };
-      }
-      // Si solo se ingresó nota en un cuatrimestre y falta el otro
-      if (s1 === '' || s2 === '') {
-        return { nota: '', desaprobada: true, evaluada: true };
-      }
+      const valMusica = buscarEnHojas(['MUSICA', 'MÚSICA', 'ESPECIAL', 'CALIF'], ['MUSICA', 'MÚSICA']);
+      const valPlastica = buscarEnHojas(['PLASTICA', 'PLÁSTICA', 'ESPECIAL', 'CALIF'], ['PLASTICA', 'PLÁSTICA']);
+      const numMus = Number(String(valMusica).replace(/,/g, '.'));
+      const numPlas = Number(String(valPlastica).replace(/,/g, '.'));
+      const musValido = !isNaN(numMus) && numMus > 0;
+      const plasValido = !isNaN(numPlas) && numPlas > 0;
 
-      const num1 = Number(s1);
-      const num2 = Number(s2);
-      if (isNaN(num1) || isNaN(num2)) {
-        return { nota: '', desaprobada: true, evaluada: true };
+      if (musValido && plasValido) {
+        return truncarPromedio((numMus + numPlas) / 2);
+      } else if (musValido) {
+        return truncarPromedio(numMus);
+      } else if (plasValido) {
+        return truncarPromedio(numPlas);
       }
+      const valBolArt = buscarEnHojas(['BOLETIN'], ['ARTISTICA', 'ARTÍSTICA', 'MUSICA', 'MÚSICA'], ['PROMEDIO', 'PROM.', 'FINAL', 'COLOQUIO'], true);
+      if (valBolArt !== '' && !isNaN(Number(valBolArt.replace(/,/g, '.')))) return formatearNotaADosDecimales(valBolArt);
+      return valDirecto || '';
+    }
+    if (tipo === 'INGLES') {
+      let val = buscarEnHojas(['INGLES', 'INGLÉS', 'EXTRANJERA', 'ESPECIAL', 'CALIF'], ['INGLES', 'INGLÉS', 'EXTRANJERA', 'IDIOMA']);
+      if (!val) val = buscarEnHojas(['BOLETIN'], ['EXTRANJERA', 'INGLES', 'INGLÉS'], ['PROMEDIO', 'PROM.', 'FINAL', 'COLOQUIO'], true);
+      return (val !== '' && !isNaN(Number(val.replace(/,/g, '.')))) ? formatearNotaADosDecimales(val) : val;
+    }
+    return '';
+  };
 
-      // Si cualquiera de los dos cuatrimestres es menor a 6, NO aparece la nota final (queda vacío "")
-      if (num1 < 6.0 || num2 < 6.0) {
-        return { nota: '', desaprobada: true, evaluada: true };
+  // Helper: obtener inasistencias y conducta
+  const obtenerInasistencia = (datosHojas, tipo) => {
+    if (!datosHojas) return '';
+    const todasHojas = Object.keys(datosHojas);
+    for (const h of todasHojas) {
+      const hUp = h.toUpperCase();
+      if (tipo !== 'CONDUCTA' && tipo !== 'CONDICION' && hUp.includes('BOLETIN')) continue;
+      if (hUp.includes('ASISTENCIA') || hUp.includes('CONDUCTA') || hUp.includes('CALIF') || hUp.includes('BOLETIN') || hUp === 'DATOS') {
+        const datosH = datosHojas[h] || {};
+        for (const col of Object.keys(datosH)) {
+          const colUp = col.toUpperCase().trim();
+          if (tipo === 'JUSTIFICADA' && ((colUp.includes('JUSTIFICA') && !colUp.includes('INJUSTIFICA')) || colUp === 'J')) {
+            const val = String(datosH[col] || '').trim();
+            if (val !== '') return val;
+          }
+          if (tipo === 'INJUSTIFICADA' && (colUp.includes('INJUSTIFICA') || colUp === 'I')) {
+            const val = String(datosH[col] || '').trim();
+            if (val !== '') return val;
+          }
+          if (tipo === 'CONDUCTA' && colUp.includes('CONDUCTA')) {
+            const val = String(datosH[col] || '').trim();
+            if (val !== '') return val;
+          }
+          if (tipo === 'CONDICION' && (colUp.includes('CONDICION') || colUp.includes('CONDICIÓN') || colUp === 'COND')) {
+            const val = String(datosH[col] || '').trim();
+            if (val !== '') return val;
+          }
+          if (tipo === 'OBSERVACIONES' && (colUp.includes('OBSERVACION') || colUp.includes('OBSERVACIONES') || colUp === 'OBS')) {
+            const val = String(datosH[col] || '').trim();
+            if (val !== '') return val;
+          }
+        }
       }
+    }
+    return '';
+  };
 
-      // Ambos cuatrimestres aprobados (>= 6.00): promedio anual truncado a 2 decimales
+  // FÓRMULA OFICIAL DE PROMOCIÓN PARA CADA ÁREA:
+  // Una materia se aprueba (y figura en la Planilla de Promoción) si:
+  // 1) Tiene nota válida en 1°C y 2°C
+  // 2) El 2° Cuatrimestre está aprobado (num2 >= 6.00) -> si desaprueba el 2°C debe recuperar el 2°C
+  // 3) El promedio entre 1°C y 2°C da 6.00 o más (promMatematicoNum >= 6.00) -> incluso si desaprobó el 1°C
+  const calcularNotaPromocionArea = (p1Str, p2Str) => {
+    const s1 = String(p1Str || '').trim().replace(/,/g, '.');
+    const s2 = String(p2Str || '').trim().replace(/,/g, '.');
+
+    const num1 = s1 !== '' ? Number(s1) : NaN;
+    const num2 = s2 !== '' ? Number(s2) : NaN;
+    const p1Valido = !isNaN(num1) && num1 > 0;
+    const p2Valido = !isNaN(num2) && num2 > 0;
+
+    const p1Formateado = p1Valido ? (Math.trunc(num1 * 100 + 1e-9) / 100).toFixed(2) : '';
+    const p2Formateado = p2Valido ? (Math.trunc(num2 * 100 + 1e-9) / 100).toFixed(2) : '';
+    const p1Desaprobado = p1Valido && num1 < 6.0;
+    const p2Desaprobado = p2Valido && num2 < 6.0;
+
+    let promMatematico = '';
+    let promMatematicoNum = NaN;
+    if (p1Valido && p2Valido) {
       const prom = (num1 + num2) / 2;
-      const notaFinal = (Math.trunc(prom * 100 + 1e-9) / 100).toFixed(2);
-      return { nota: notaFinal, desaprobada: false, evaluada: true };
-    };
+      promMatematicoNum = Math.trunc(prom * 100 + 1e-9) / 100;
+      promMatematico = promMatematicoNum.toFixed(2);
+    }
 
-    // FÓRMULA OFICIAL 2: Suma total de inasistencias de los 2 cuatrimestres
-    const sumarInasistencias = (a1, a2) => {
-      const s1 = String(a1 !== undefined && a1 !== null ? a1 : '').trim();
-      const s2 = String(a2 !== undefined && a2 !== null ? a2 : '').trim();
-      if (s1 === '' && s2 === '') return '';
-      const n1 = parseInt(s1, 10);
-      const n2 = parseInt(s2, 10);
-      const v1 = !isNaN(n1) ? n1 : 0;
-      const v2 = !isNaN(n2) ? n2 : 0;
-      return String(v1 + v2);
-    };
-
-    // 4. Filtrar alumnos activos
-    const alumnos = cursoDatosPdf.students.filter(st => {
-      const datos = (st.datosHojas && st.datosHojas.DATOS) || {};
-      const oculto = String(obtenerValorCampo(datos, 'OCULTO') || '').toUpperCase();
-      const estado = obtenerValorCampo(datos, 'ACTIVOS') !== undefined
-        ? obtenerValorCampo(datos, 'ACTIVOS') : obtenerValorCampo(datos, 'ESTADO');
-      const activo = estado === undefined || ['TRUE', 'VERDADERO', 'SI', 'SÍ', '1'].includes(String(estado).toUpperCase());
-      return !['SI', 'SÍ', 'TRUE'].includes(oculto) && activo;
-    });
-
-    const hayVaronesConV = alumnos.some(a => String(a.datosHojas?.DATOS?.SEXO || '').toUpperCase().trim() === 'V');
-
-    // 5. Pre-calcular notas, inasistencias, conducta y promedio anual para cada alumno
-    const alumnosCalculados = alumnos.map((st) => {
-      const datosDatos = (st.datosHojas && st.datosHojas.DATOS) || {};
-      const dni = String(st.dni || obtenerValorCampo(datosDatos, 'DNI') || '').trim();
-
-      let apellido = String(obtenerValorCampo(datosDatos, 'APELLIDO') || '').trim();
-      let nombre = String(obtenerValorCampo(datosDatos, 'NOMBRE') || '').trim();
-
-      if (!apellido && st.nombreCompleto) {
-        const partes = st.nombreCompleto.split(',');
-        apellido = partes[0] ? partes[0].trim() : st.nombreCompleto;
-        nombre = partes[1] ? partes[1].trim() : '';
-      }
-
-      const apellidoNombre = nombre ? `${apellido.toUpperCase()}, ${nombre}` : apellido.toUpperCase();
-
-      // Datos del 1er y 2do cuatrimestre
-      const dniLimpio = dni.replace(/[^0-9]/g, '');
-      const cHermano = mapaCalifsHermano[dni] || mapaCalifsHermano[dniLimpio] || {};
-      const c1 = esCursoActualSegundoCuatri ? cHermano : (st.datosHojas || {});
-      const c2 = esCursoActualSegundoCuatri ? (st.datosHojas || {}) : cHermano;
-      const cfg1 = esCursoActualSegundoCuatri ? sheetConfigsHermano : cursoDatosPdf.sheets;
-      const cfg2 = esCursoActualSegundoCuatri ? cursoDatosPdf.sheets : sheetConfigsHermano;
-      const order1 = esCursoActualSegundoCuatri ? sheetOrderHermano : cursoDatosPdf.sheetOrder;
-      const order2 = esCursoActualSegundoCuatri ? cursoDatosPdf.sheetOrder : sheetOrderHermano;
-
-      // 1. Lengua
-      const p1Leng = obtenerPromedioMateria(c1, cfg1, order1, 'LENG', ['EXTRANJERA', 'PLANILLA']);
-      const p2Leng = obtenerPromedioMateria(c2, cfg2, order2, 'LENG', ['EXTRANJERA', 'PLANILLA']);
-      const resLeng = calcularNotaPromocionArea(p1Leng, p2Leng);
-
-      // 2. Matemática
-      const p1Mat = obtenerPromedioMateria(c1, cfg1, order1, 'MAT', ['PLANILLA']);
-      const p2Mat = obtenerPromedioMateria(c2, cfg2, order2, 'MAT', ['PLANILLA']);
-      const resMat = calcularNotaPromocionArea(p1Mat, p2Mat);
-
-      // 3. Cs. Sociales
-      const p1Soc = obtenerPromedioMateria(c1, cfg1, order1, 'SOCIAL', ['PLANILLA']);
-      const p2Soc = obtenerPromedioMateria(c2, cfg2, order2, 'SOCIAL', ['PLANILLA']);
-      const resSoc = calcularNotaPromocionArea(p1Soc, p2Soc);
-
-      // 4. Cs. Naturales
-      const p1Nat = obtenerPromedioMateria(c1, cfg1, order1, 'NATURAL', ['PLANILLA']);
-      const p2Nat = obtenerPromedioMateria(c2, cfg2, order2, 'NATURAL', ['PLANILLA']);
-      const resNat = calcularNotaPromocionArea(p1Nat, p2Nat);
-
-      // 5. Ed. Física
-      const p1Ef = obtenerNotaEspecial(c1, 'ED_FISICA');
-      const p2Ef = obtenerNotaEspecial(c2, 'ED_FISICA');
-      const resEf = calcularNotaPromocionArea(p1Ef, p2Ef);
-
-      // 6. Ed. Artística
-      const p1Art = obtenerNotaEspecial(c1, 'ED_ARTISTICA');
-      const p2Art = obtenerNotaEspecial(c2, 'ED_ARTISTICA');
-      const resArt = calcularNotaPromocionArea(p1Art, p2Art);
-
-      // 7. Lengua Extranjera
-      const p1Ing = obtenerNotaEspecial(c1, 'INGLES');
-      const p2Ing = obtenerNotaEspecial(c2, 'INGLES');
-      const resIng = calcularNotaPromocionArea(p1Ing, p2Ing);
-
-      // Inasistencias (suma total de los 2 cuatrimestres)
-      const j1 = obtenerInasistencia(c1, 'JUSTIFICADA');
-      const j2 = obtenerInasistencia(c2, 'JUSTIFICADA');
-      const asistJ = sumarInasistencias(j1, j2);
-
-      const i1 = obtenerInasistencia(c1, 'INJUSTIFICADA');
-      const i2 = obtenerInasistencia(c2, 'INJUSTIFICADA');
-      const asistI = sumarInasistencias(i1, i2);
-
-      const numJ = parseInt(asistJ, 10) || 0;
-      const numI = parseInt(asistI, 10) || 0;
-      const totalInasistencias = numJ + numI;
-
-      // Conducta y Observaciones: La conducta corresponde estrictamente a la obtenida en el 2do Cuatrimestre
-      const cond = obtenerInasistencia(c2, 'CONDUCTA') || obtenerInasistencia(c2, 'CONDICION') || '';
-      const obs = obtenerInasistencia(c2, 'OBSERVACIONES') || obtenerInasistencia(c1, 'OBSERVACIONES') || (datosDatos.OBSERVACIONES || '');
-
-      const condUpper = String(cond || '').toUpperCase().trim();
-      let pesoConducta = 0;
-      if (condUpper.includes('MB') || condUpper === 'MUY BUENO') pesoConducta = 3;
-      else if (condUpper.includes('B') || condUpper === 'BUENO') pesoConducta = 2;
-      else if (condUpper.includes('R') || condUpper === 'REGULAR') pesoConducta = 1;
-
-      // Áreas evaluadas y conteo de materias desaprobadas (donde p1 < 6 o p2 < 6)
-      const areasResultados = [resLeng, resMat, resSoc, resNat, resEf, resArt, resIng];
-      const cantDesaprobadas = areasResultados.filter(a => a.desaprobada).length;
-
-      // Notas que aparecen en la planilla de promoción
-      const notasAreasValidas = areasResultados
-        .map(a => a.nota)
-        .filter(n => n !== '')
-        .map(n => Number(String(n).replace(/,/g, '.')));
-
-      // FÓRMULA OFICIAL 3: Promedio Anual (promedio de todas las áreas de la planilla de promoción truncado a 3 decimales)
-      let promGeneral = '';
-      let promAnualNum = -1;
-
-      if (cantDesaprobadas === 0 && notasAreasValidas.length > 0) {
-        const suma = notasAreasValidas.reduce((acc, curr) => acc + curr, 0);
-        const prom = suma / notasAreasValidas.length;
-        // Truncado a 3 decimales exactos
-        promGeneral = (Math.trunc(prom * 1000 + 1e-9) / 1000).toFixed(3);
-        promAnualNum = Math.trunc(prom * 1000 + 1e-9) / 1000;
-      }
-
-      // Clasificación por Sexo
-      const sexoRaw = String(datosDatos.SEXO || '').toUpperCase().trim();
-      let esVaron = false;
-      if (sexoRaw === 'V' || sexoRaw === 'VARON' || sexoRaw === 'VARÓN') {
-        esVaron = true;
-      } else if (sexoRaw === 'F' || sexoRaw === 'FEMENINO') {
-        esVaron = false;
-      } else if (sexoRaw === 'M') {
-        esVaron = !hayVaronesConV;
-      }
-
+    // Si no hay ninguna nota en ninguno de los cuatrimestres (área no evaluada o no cursada)
+    if (!p1Valido && !p2Valido) {
       return {
-        st,
-        apellido,
-        nombre,
-        apellidoNombre,
-        dni,
-        notLeng: resLeng.nota,
-        notMat: resMat.nota,
-        notSoc: resSoc.nota,
-        notNat: resNat.nota,
-        notEf: resEf.nota,
-        notArt: resArt.nota,
-        notIng: resIng.nota,
-        asistJ,
-        asistI,
-        totalInasistencias,
-        cond,
-        pesoConducta,
-        promGeneral,
-        promAnualNum,
-        cantDesaprobadas,
-        esVaron,
-        obs
+        p1: '',
+        p2: '',
+        p1Desaprobado: false,
+        p2Desaprobado: false,
+        promMatematico: '',
+        promMatematicoNum: NaN,
+        nota: '',
+        desaprobada: false,
+        evaluada: false
       };
-    });
+    }
 
-    // 6. Ordenar alumnos:
-    // Los alumnos CON promedio anual van primero (ordenados por mérito: mayor promedio, inasistencias, conducta).
-    // Los alumnos SIN promedio anual van al final, ordenados estrictamente por Apellido y Nombre.
-    alumnosCalculados.sort((a, b) => {
-      const aTieneProm = a.promAnualNum >= 0;
-      const bTieneProm = b.promAnualNum >= 0;
+    // Si solo se ingresó nota en un cuatrimestre y falta el otro
+    if (!p1Valido || !p2Valido) {
+      return {
+        p1: p1Formateado,
+        p2: p2Formateado,
+        p1Desaprobado,
+        p2Desaprobado,
+        promMatematico: '',
+        promMatematicoNum: NaN,
+        nota: '',
+        desaprobada: true,
+        evaluada: true
+      };
+    }
 
-      // 1. Los que tienen promedio anual van siempre antes que los que no tienen
-      if (aTieneProm && !bTieneProm) return -1;
-      if (!aTieneProm && bTieneProm) return 1;
+    // Si el 2° Cuatrimestre es menor a 6 (debe recuperar 2°C) O si el promedio de ambos cuatrimestres es menor a 6:
+    // NO aprueba la materia y queda vacío en la Planilla de Promoción ("")
+    if (num2 < 6.0 || promMatematicoNum < 6.0) {
+      return {
+        p1: p1Formateado,
+        p2: p2Formateado,
+        p1Desaprobado,
+        p2Desaprobado,
+        promMatematico,
+        promMatematicoNum,
+        nota: '',
+        desaprobada: true,
+        evaluada: true
+      };
+    }
 
-      // 2. Si ambos tienen promedio anual: se ordenan por mérito
-      if (aTieneProm && bTieneProm) {
-        // Mayor Promedio Anual primero
-        if (b.promAnualNum !== a.promAnualNum) {
-          return b.promAnualNum - a.promAnualNum;
-        }
-        // Menor Inasistencia
-        if (a.totalInasistencias !== b.totalInasistencias) {
-          return a.totalInasistencias - b.totalInasistencias;
-        }
-        // Mejor Conducta (MB > B > R)
-        if (a.pesoConducta !== b.pesoConducta) {
-          return b.pesoConducta - a.pesoConducta;
+    // Aprobó el 2° Cuatrimestre (>= 6.00) y el promedio de 1°C y 2°C es >= 6.00: aprueba la materia
+    return {
+      p1: p1Formateado,
+      p2: p2Formateado,
+      p1Desaprobado,
+      p2Desaprobado: false,
+      promMatematico,
+      promMatematicoNum,
+      nota: promMatematico,
+      desaprobada: false,
+      evaluada: true
+    };
+  };
+
+  const sumarInasistencias = (a1, a2) => {
+    const s1 = String(a1 !== undefined && a1 !== null ? a1 : '').trim();
+    const s2 = String(a2 !== undefined && a2 !== null ? a2 : '').trim();
+    if (s1 === '' && s2 === '') return '';
+    const n1 = parseInt(s1, 10);
+    const n2 = parseInt(s2, 10);
+    const v1 = !isNaN(n1) ? n1 : 0;
+    const v2 = !isNaN(n2) ? n2 : 0;
+    return String(v1 + v2);
+  };
+
+  const alumnos = cursoDatosPdf.students.filter(st => {
+    const datos = (st.datosHojas && st.datosHojas.DATOS) || {};
+    const oculto = String(obtenerValorCampo(datos, 'OCULTO') || '').toUpperCase();
+    const estado = obtenerValorCampo(datos, 'ACTIVOS') !== undefined
+      ? obtenerValorCampo(datos, 'ACTIVOS') : obtenerValorCampo(datos, 'ESTADO');
+    const activo = estado === undefined || ['TRUE', 'VERDADERO', 'SI', 'SÍ', '1'].includes(String(estado).toUpperCase());
+    return !['SI', 'SÍ', 'TRUE'].includes(oculto) && activo;
+  });
+
+  const hayVaronesConV = alumnos.some(a => String(a.datosHojas?.DATOS?.SEXO || '').toUpperCase().trim() === 'V');
+
+  const alumnosCalculados = alumnos.map((st, idxOriginal) => {
+    const datosDatos = (st.datosHojas && st.datosHojas.DATOS) || {};
+    const dni = String(st.dni || obtenerValorCampo(datosDatos, 'DNI') || '').trim();
+
+    let apellido = String(obtenerValorCampo(datosDatos, 'APELLIDO') || '').trim();
+    let nombre = String(obtenerValorCampo(datosDatos, 'NOMBRE') || '').trim();
+
+    if (!apellido && st.nombreCompleto) {
+      const partes = st.nombreCompleto.split(',');
+      apellido = partes[0] ? partes[0].trim() : st.nombreCompleto;
+      nombre = partes[1] ? partes[1].trim() : '';
+    }
+
+    const apellidoNombre = nombre ? `${apellido.toUpperCase()}, ${nombre}` : apellido.toUpperCase();
+
+    const dniLimpio = dni.replace(/[^0-9]/g, '');
+    const cHermano = mapaCalifsHermano[dni] || mapaCalifsHermano[dniLimpio] || {};
+    const c1 = esCursoActualSegundoCuatri ? cHermano : (st.datosHojas || {});
+    const c2 = esCursoActualSegundoCuatri ? (st.datosHojas || {}) : cHermano;
+    const cfg1 = esCursoActualSegundoCuatri ? sheetConfigsHermano : cursoDatosPdf.sheets;
+    const cfg2 = esCursoActualSegundoCuatri ? cursoDatosPdf.sheets : sheetConfigsHermano;
+    const order1 = esCursoActualSegundoCuatri ? sheetOrderHermano : cursoDatosPdf.sheetOrder;
+    const order2 = esCursoActualSegundoCuatri ? cursoDatosPdf.sheetOrder : sheetOrderHermano;
+
+    // 1. Lengua
+    const p1Leng = obtenerPromedioMateria(c1, cfg1, order1, 'LENG', ['EXTRANJERA', 'PLANILLA'], ['LENGUA']);
+    const p2Leng = obtenerPromedioMateria(c2, cfg2, order2, 'LENG', ['EXTRANJERA', 'PLANILLA'], ['LENGUA']);
+    const resLeng = calcularNotaPromocionArea(p1Leng, p2Leng);
+
+    // 2. Matemática
+    const p1Mat = obtenerPromedioMateria(c1, cfg1, order1, 'MAT', ['PLANILLA'], ['MATEMATICA']);
+    const p2Mat = obtenerPromedioMateria(c2, cfg2, order2, 'MAT', ['PLANILLA'], ['MATEMATICA']);
+    const resMat = calcularNotaPromocionArea(p1Mat, p2Mat);
+
+    // 3. Cs. Sociales
+    const p1Soc = obtenerPromedioMateria(c1, cfg1, order1, 'SOCIAL', ['PLANILLA'], ['CS.SOCIALES', 'CS SOCIALES', 'CIENCIAS SOCIALES', 'SOCIALES', 'CS.SOC']);
+    const p2Soc = obtenerPromedioMateria(c2, cfg2, order2, 'SOCIAL', ['PLANILLA'], ['CS.SOCIALES', 'CS SOCIALES', 'CIENCIAS SOCIALES', 'SOCIALES', 'CS.SOC']);
+    const resSoc = calcularNotaPromocionArea(p1Soc, p2Soc);
+
+    // 4. Cs. Naturales
+    const p1Nat = obtenerPromedioMateria(c1, cfg1, order1, 'NATURAL', ['PLANILLA'], ['CS.NATURALES', 'CS NATURALES', 'CIENCIAS NATURALES', 'NATURALES', 'CS. NAT']);
+    const p2Nat = obtenerPromedioMateria(c2, cfg2, order2, 'NATURAL', ['PLANILLA'], ['CS.NATURALES', 'CS NATURALES', 'CIENCIAS NATURALES', 'NATURALES', 'CS. NAT']);
+    const resNat = calcularNotaPromocionArea(p1Nat, p2Nat);
+
+    // 5. Ed. Física
+    const p1Ef = obtenerNotaEspecial(c1, 'ED_FISICA');
+    const p2Ef = obtenerNotaEspecial(c2, 'ED_FISICA');
+    const resEf = calcularNotaPromocionArea(p1Ef, p2Ef);
+
+    // 6. Ed. Artística
+    const p1Art = obtenerNotaEspecial(c1, 'ED_ARTISTICA');
+    const p2Art = obtenerNotaEspecial(c2, 'ED_ARTISTICA');
+    const resArt = calcularNotaPromocionArea(p1Art, p2Art);
+
+    // 7. Lengua Extranjera
+    const p1Ing = obtenerNotaEspecial(c1, 'INGLES');
+    const p2Ing = obtenerNotaEspecial(c2, 'INGLES');
+    const resIng = calcularNotaPromocionArea(p1Ing, p2Ing);
+
+    // Inasistencias (suma total de los 2 cuatrimestres)
+    const j1 = obtenerInasistencia(c1, 'JUSTIFICADA');
+    const j2 = obtenerInasistencia(c2, 'JUSTIFICADA');
+    const asistJ = sumarInasistencias(j1, j2);
+
+    const i1 = obtenerInasistencia(c1, 'INJUSTIFICADA');
+    const i2 = obtenerInasistencia(c2, 'INJUSTIFICADA');
+    const asistI = sumarInasistencias(i1, i2);
+
+    const numJ = parseInt(asistJ, 10) || 0;
+    const numI = parseInt(asistI, 10) || 0;
+    const totalInasistencias = numJ + numI;
+
+    const cond = obtenerInasistencia(c2, 'CONDUCTA') || obtenerInasistencia(c2, 'CONDICION') || '';
+    const obs = obtenerInasistencia(c2, 'OBSERVACIONES') || obtenerInasistencia(c1, 'OBSERVACIONES') || (datosDatos.OBSERVACIONES || '');
+
+    const condUpper = String(cond || '').toUpperCase().trim();
+    let pesoConducta = 0;
+    if (condUpper.includes('MB') || condUpper === 'MUY BUENO') pesoConducta = 3;
+    else if (condUpper.includes('B') || condUpper === 'BUENO') pesoConducta = 2;
+    else if (condUpper.includes('R') || condUpper === 'REGULAR') pesoConducta = 1;
+
+    const areasResultados = [resLeng, resMat, resSoc, resNat, resEf, resArt, resIng];
+    const cantDesaprobadas = areasResultados.filter(a => a.desaprobada).length;
+
+    // Notas que aparecen en la planilla de promoción (solo las aprobadas en ambos cuatrimestres)
+    const notasAreasValidas = areasResultados
+      .map(a => a.nota)
+      .filter(n => n !== '')
+      .map(n => Number(String(n).replace(/,/g, '.')));
+
+    // Promedios matemáticos de todas las áreas con ambos cuatrimestres cargados
+    const promediosMatematicosValidos = areasResultados
+      .map(a => a.promMatematicoNum)
+      .filter(n => !isNaN(n) && n > 0);
+
+    let promGeneral = '';
+    let promAnualNum = -1;
+    let promGeneralMatematico = '';
+
+    if (promediosMatematicosValidos.length > 0) {
+      const sumaMat = promediosMatematicosValidos.reduce((acc, curr) => acc + curr, 0);
+      const promMat = sumaMat / promediosMatematicosValidos.length;
+      promGeneralMatematico = (Math.trunc(promMat * 1000 + 1e-9) / 1000).toFixed(3);
+    }
+
+    if (cantDesaprobadas === 0 && notasAreasValidas.length > 0) {
+      const suma = notasAreasValidas.reduce((acc, curr) => acc + curr, 0);
+      const prom = suma / notasAreasValidas.length;
+      promGeneral = (Math.trunc(prom * 1000 + 1e-9) / 1000).toFixed(3);
+      promAnualNum = Math.trunc(prom * 1000 + 1e-9) / 1000;
+    }
+
+    // Promedio general de 1° Cuatrimestre y 2° Cuatrimestre para referencia
+    const notas1Cuatri = areasResultados.map(a => Number(a.p1)).filter(n => !isNaN(n) && n > 0);
+    const notas2Cuatri = areasResultados.map(a => Number(a.p2)).filter(n => !isNaN(n) && n > 0);
+    const promGeneral1C = notas1Cuatri.length > 0
+      ? (Math.trunc((notas1Cuatri.reduce((a, b) => a + b, 0) / notas1Cuatri.length) * 100 + 1e-9) / 100).toFixed(2)
+      : '';
+    const promGeneral2C = notas2Cuatri.length > 0
+      ? (Math.trunc((notas2Cuatri.reduce((a, b) => a + b, 0) / notas2Cuatri.length) * 100 + 1e-9) / 100).toFixed(2)
+      : '';
+
+    const sexoRaw = String(datosDatos.SEXO || '').toUpperCase().trim();
+    let esVaron = false;
+    if (sexoRaw === 'V' || sexoRaw === 'VARON' || sexoRaw === 'VARÓN') {
+      esVaron = true;
+    } else if (sexoRaw === 'F' || sexoRaw === 'FEMENINO') {
+      esVaron = false;
+    } else if (sexoRaw === 'M') {
+      esVaron = !hayVaronesConV;
+    }
+
+    return {
+      st,
+      ordenCurso: st.numeroOrden || (idxOriginal + 1),
+      apellido,
+      nombre,
+      apellidoNombre,
+      dni,
+      resLeng,
+      resMat,
+      resSoc,
+      resNat,
+      resEf,
+      resArt,
+      resIng,
+      notLeng: resLeng.nota,
+      notMat: resMat.nota,
+      notSoc: resSoc.nota,
+      notNat: resNat.nota,
+      notEf: resEf.nota,
+      notArt: resArt.nota,
+      notIng: resIng.nota,
+      asistJ,
+      asistI,
+      totalInasistencias,
+      cond,
+      pesoConducta,
+      promGeneral,
+      promGeneralMatematico,
+      promGeneral1C,
+      promGeneral2C,
+      promAnualNum,
+      cantDesaprobadas,
+      esVaron,
+      obs
+    };
+  });
+
+  // Copia ordenada por orden oficial de la Planilla de Promoción (mérito primero, luego alfabético)
+  const alumnosOrdenPromocion = [...alumnosCalculados].sort((a, b) => {
+    const aTieneProm = a.promAnualNum >= 0;
+    const bTieneProm = b.promAnualNum >= 0;
+
+    if (aTieneProm && !bTieneProm) return -1;
+    if (!aTieneProm && bTieneProm) return 1;
+
+    if (aTieneProm && bTieneProm) {
+      if (b.promAnualNum !== a.promAnualNum) {
+        return b.promAnualNum - a.promAnualNum;
+      }
+      if (a.totalInasistencias !== b.totalInasistencias) {
+        return a.totalInasistencias - b.totalInasistencias;
+      }
+      if (a.pesoConducta !== b.pesoConducta) {
+        return b.pesoConducta - a.pesoConducta;
+      }
+    }
+
+    const compAp = (a.apellido || '').localeCompare(b.apellido || '', 'es', { sensitivity: 'base' });
+    if (compAp !== 0) return compAp;
+    return (a.nombre || '').localeCompare(b.nombre || '', 'es', { sensitivity: 'base' });
+  });
+
+  // Asignar número de orden en Planilla de Promoción a cada alumno
+  alumnosOrdenPromocion.forEach((al, idx) => {
+    al.ordenPromocion = idx + 1;
+  });
+
+  return {
+    añoTexto,
+    gradoTexto,
+    seccionTexto,
+    turnoTexto,
+    planillaHermana,
+    alumnos,
+    alumnosPorCurso: alumnosCalculados,
+    alumnosCalculados: alumnosOrdenPromocion
+  };
+}
+
+async function renderizarGrillaControlPromocion(formDiv, nombreHoja, forzarRecarga = false) {
+  if (!formDiv) return;
+
+  if (!document.getElementById('estilos-grilla-promocion-control')) {
+    const style = document.createElement('style');
+    style.id = 'estilos-grilla-promocion-control';
+    style.textContent = `
+      .prom-ctrl-wrapper { width: 100%; padding: 4px 2px 16px; }
+      .prom-ctrl-header-card {
+        display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+        background: linear-gradient(135deg, #f8fafc 0%, #eff6ff 100%);
+        border: 1px solid #bfdbfe; border-radius: 10px; padding: 12px 16px; margin-bottom: 12px;
+      }
+      .prom-ctrl-title-block h6 { margin: 0 0 4px; font-weight: 700; color: #1e3a8a; font-size: 1.05rem; display: flex; align-items: center; gap: 6px; }
+      .prom-ctrl-title-block p { margin: 0; font-size: 0.82rem; color: #475569; }
+      .prom-ctrl-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .prom-ctrl-kpi-bar {
+        display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+        margin-bottom: 10px; padding: 8px 12px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px;
+      }
+      .prom-ctrl-legend { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 0.8rem; color: #334155; }
+      .prom-ctrl-legend-item { display: inline-flex; align-items: center; gap: 5px; font-weight: 500; }
+      .prom-ctrl-dot { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+      .prom-ctrl-order-toggle { display: inline-flex; align-items: center; background: #f1f5f9; border-radius: 6px; padding: 2px; border: 1px solid #cbd5e1; }
+      .prom-ctrl-order-btn {
+        border: 0; background: transparent; padding: 5px 10px; font-size: 0.76rem; font-weight: 600;
+        color: #475569; border-radius: 5px; cursor: pointer; transition: all 0.15s ease;
+      }
+      .prom-ctrl-order-btn.active { background: #1565c0; color: #ffffff; box-shadow: 0 1px 3px rgba(0,0,0,0.15); }
+      .prom-ctrl-scroll {
+        overflow-x: auto; max-height: 70vh; border: 1px solid #cbd5e1; border-radius: 8px;
+        box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04); background: #fff;
+      }
+      .prom-ctrl-table { width: 100%; min-width: 1220px; border-collapse: separate; border-spacing: 0; font-size: 0.78rem; white-space: nowrap; }
+      .prom-ctrl-table th, .prom-ctrl-table td {
+        padding: 5px 5px; text-align: center; border-bottom: 1px solid #e2e8f0; border-right: 1px solid #e2e8f0;
+      }
+      .prom-ctrl-table thead tr:first-child th {
+        position: sticky; top: 0; z-index: 4; background: #0f172a; color: #ffffff; font-weight: 700;
+        font-size: 0.75rem; letter-spacing: 0.02em; padding: 7px 4px; border-bottom: 1px solid #334155;
+      }
+      .prom-ctrl-table thead tr:nth-child(2) th {
+        position: sticky; top: 31px; z-index: 3; background: #1e293b; color: #e2e8f0; font-weight: 600;
+        font-size: 0.7rem; padding: 4px 3px; border-bottom: 2px solid #0f172a;
+      }
+      .prom-ctrl-table th.col-sticky-nro, .prom-ctrl-table td.col-sticky-nro {
+        position: sticky; left: 0; z-index: 2; width: 38px; min-width: 38px; max-width: 38px;
+        background: #f8fafc; font-weight: 700; color: #334155;
+      }
+      .prom-ctrl-table th.col-sticky-alumno, .prom-ctrl-table td.col-sticky-alumno {
+        position: sticky; left: 38px; z-index: 2; min-width: 195px; max-width: 225px;
+        text-align: left; padding-left: 8px; background: #ffffff; border-right: 2px solid #94a3b8;
+        overflow: hidden; text-overflow: ellipsis;
+      }
+      .prom-ctrl-table thead tr:first-child th.col-sticky-nro,
+      .prom-ctrl-table thead tr:first-child th.col-sticky-alumno { z-index: 6; background: #0f172a; }
+      .prom-ctrl-table tbody tr:hover td { background-color: #f1f5f9; }
+      .prom-ctrl-table tbody tr.prom-row-active td { background-color: #e0f2fe !important; }
+      .prom-ctrl-table td.area-end, .prom-ctrl-table th.area-end { border-right: 2px solid #94a3b8 !important; }
+      .prom-ctrl-table td.cell-prom-col { background-color: #f8fafc; font-weight: 700; }
+      .prom-ctrl-table td.cell-desaprobado {
+        background-color: #fef2f2 !important; color: #c62828 !important; font-weight: 700 !important;
+      }
+      .prom-ctrl-table td.cell-aprobado-prom {
+        color: #15803d; font-weight: 700; background-color: #f0fdf4;
+      }
+      .prom-ctrl-table td.cell-prom-general {
+        font-weight: 800; font-size: 0.82rem; background-color: #f8fafc; color: #334155;
+      }
+      .prom-ctrl-table td.cell-prom-general.cell-aprobado-prom {
+        background-color: #dcfce7 !important; color: #15803d !important;
+      }
+      .prom-ctrl-table td.cell-prom-general.cell-desaprobado {
+        background-color: #fee2e2 !important; color: #b91c1c !important;
+      }
+      .prom-ctrl-student-btn {
+        border: 0; background: transparent; color: #0f172a; font-weight: 600; cursor: pointer;
+        text-align: left; padding: 0; width: 100%; overflow: hidden; text-overflow: ellipsis;
+      }
+      .prom-ctrl-student-btn:hover { color: #1565c0; text-decoration: underline; }
+      .prom-empty-tag {
+        display: inline-block; font-size: 0.63rem; padding: 0 3px; margin-left: 2px;
+        border-radius: 3px; background: #fecaca; color: #991b1b; font-weight: 700; vertical-align: middle;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  formDiv.innerHTML = `
+    <div class="prom-ctrl-wrapper">
+      <div class="center-align" style="padding: 36px 16px;">
+        <div class="preloader-wrapper small active">
+          <div class="spinner-layer spinner-blue-only">
+            <div class="circle-clipper left"><div class="circle"></div></div>
+            <div class="gap-patch"><div class="circle"></div></div>
+            <div class="circle-clipper right"><div class="circle"></div></div>
+          </div>
+        </div>
+        <p style="color: #475569; margin-top: 12px; font-weight: 500;">Consolidando promedios del 1° y 2° Cuatrimestre...</p>
+      </div>
+    </div>
+  `;
+
+  try {
+    const datosProm = await obtenerDatosConsolidadosPromocionCurso(forzarRecarga);
+    window._ultimosDatosPromocionCurso = datosProm;
+    window._modoOrdenTablaPromocion = window._modoOrdenTablaPromocion || 'curso';
+
+    dibujarContenidoGrillaControlPromocion(formDiv, nombreHoja, datosProm);
+  } catch (err) {
+    console.error('Error renderizando grilla de control de promoción:', err);
+    formDiv.innerHTML = `
+      <div class="row">
+        <div class="col s12 center-align" style="margin-top: 30px; margin-bottom: 30px;">
+          <i class="material-icons" style="font-size: 3.5rem; color: #c62828;">error_outline</i>
+          <h6 style="color: #424242; font-weight: 700;">No se pudo cargar la tabla comparativa de cuatrimestres</h6>
+          <p style="color: #757575;">${escaparHtmlGrilla(err.message || String(err))}</p>
+          <button class="waves-effect waves-light btn blue darken-3" onclick="abrirModalPdf(this, '${escaparHtmlGrilla(nombreHoja)}')">
+            <i class="material-icons left">picture_as_pdf</i>Visualizar Planilla de Promoción (PDF)
+          </button>
+        </div>
+      </div>
+    `;
+  }
+}
+
+function dibujarContenidoGrillaControlPromocion(formDiv, nombreHoja, datosProm) {
+  const modoOrden = window._modoOrdenTablaPromocion || 'curso';
+  const lista = modoOrden === 'promocion' ? datosProm.alumnosCalculados : datosProm.alumnosPorCurso;
+
+  const totalAlumnos = lista.length;
+  const totalPromovidos = lista.filter(a => a.cantDesaprobadas === 0 && a.promAnualNum >= 0).length;
+  const totalConDesaprobadas = lista.filter(a => a.cantDesaprobadas > 0).length;
+
+  const renderCeldaNota = (valStr, esDesaprobado, extraClass = '') => {
+    if (!valStr) {
+      return `<td class="${extraClass}" style="color:#94a3b8;">-</td>`;
+    }
+    const cls = `${extraClass} ${esDesaprobado ? 'cell-desaprobado' : ''}`.trim();
+    return `<td class="${cls}">${escaparHtmlGrilla(valStr)}</td>`;
+  };
+
+  const renderCeldaPromArea = (resArea) => {
+    if (!resArea || (!resArea.promMatematico && !resArea.nota)) {
+      return `<td class="cell-prom-col area-end"></td>`;
+    }
+    if (resArea.desaprobada) {
+      return `<td class="cell-prom-col area-end" title="No aprobó algún cuatrimestre (< 6.00). El casillero de promedio queda vacío tal como en la Planilla de Promoción oficial."></td>`;
+    }
+    return `<td class="cell-prom-col area-end cell-aprobado-prom" title="Aprobado en ambos cuatrimestres. Coincide con la Planilla de Promoción: ${escaparHtmlGrilla(resArea.nota)}">${escaparHtmlGrilla(resArea.nota)}</td>`;
+  };
+
+  const materiasConfig = [
+    { titulo: 'LENGUA', key: 'resLeng' },
+    { titulo: 'MATEMÁTICA', key: 'resMat' },
+    { titulo: 'CS. SOCIALES', key: 'resSoc' },
+    { titulo: 'CS. NATURALES', key: 'resNat' },
+    { titulo: 'ED. FÍSICA', key: 'resEf' },
+    { titulo: 'ED. ARTÍSTICA', key: 'resArt' },
+    { titulo: 'LENG. EXTRANJERA', key: 'resIng' }
+  ];
+
+  let html = `
+    <div class="prom-ctrl-wrapper">
+      <div class="prom-ctrl-header-card">
+        <div class="prom-ctrl-title-block">
+          <h6>
+            <i class="material-icons" style="color:#1565c0; font-size:1.35rem;">assignment_turned_in</i>
+            Control de Promedios por Cuatrimestre y Planilla de Promoción (${escaparHtmlGrilla(datosProm.gradoTexto)} "${escaparHtmlGrilla(datosProm.seccionTexto)}")
+          </h6>
+          <p>
+            Compara el promedio de cada materia en <strong>1° Cuatrimestre</strong>, <strong>2° Cuatrimestre</strong> y el <strong>Promedio Anual</strong>.
+            Las notas menores a <strong>6.00</strong> se marcan en <strong style="color:#c62828;">rojo</strong> y su casillero queda vacío en el PDF oficial de Promoción.
+          </p>
+        </div>
+        <div class="prom-ctrl-actions">
+          <button type="button" class="waves-effect waves-light btn-small white blue-text text-darken-3" style="border: 1px solid #90caf9; font-weight:600;" onclick="recargarGrillaControlPromocion('${escaparHtmlGrilla(nombreHoja)}')" title="Volver a sincronizar notas de 1° y 2° Cuatrimestre">
+            <i class="material-icons left" style="margin-right:4px;">refresh</i>Actualizar
+          </button>
+          <button type="button" class="waves-effect waves-light btn-small teal darken-2" style="font-weight:600;" onclick="generarPdfControlPromediosGrado(this)" title="Exportar esta tabla comparativa (1°C, 2°C y Prom.) a PDF">
+            <i class="material-icons left" style="margin-right:4px;">print</i>PDF Tabla Comparativa (1° y 2° C)
+          </button>
+          <button type="button" class="waves-effect waves-light btn blue darken-3" style="font-weight:600;" onclick="abrirModalPdf(this, '${escaparHtmlGrilla(nombreHoja)}')">
+            <i class="material-icons left">picture_as_pdf</i>Planilla de Promoción (PDF Oficial)
+          </button>
+        </div>
+      </div>
+
+      <div class="prom-ctrl-kpi-bar">
+        <div class="prom-ctrl-legend">
+          <span class="prom-ctrl-legend-item">
+            <strong>Total:</strong> ${totalAlumnos} alumnos
+          </span>
+          <span class="prom-ctrl-legend-item" style="color:#15803d;">
+            <span class="prom-ctrl-dot" style="background:#16a34a;"></span>
+            Aprobados en todas las áreas: <strong>${totalPromovidos}</strong>
+          </span>
+          <span class="prom-ctrl-legend-item" style="color:#c62828;">
+            <span class="prom-ctrl-dot" style="background:#dc2626;"></span>
+            Con área(s) desaprobada(s) (&lt; 6.00, vacío en PDF Promoción): <strong>${totalConDesaprobadas}</strong>
+          </span>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span style="font-size:0.76rem; color:#64748b; font-weight:600;">Orden de lista:</span>
+          <div class="prom-ctrl-order-toggle">
+            <button type="button" class="prom-ctrl-order-btn ${modoOrden === 'curso' ? 'active' : ''}" onclick="cambiarOrdenGrillaPromocion('curso', '${escaparHtmlGrilla(nombreHoja)}')">
+              Orden de Lista (${totalAlumnos})
+            </button>
+            <button type="button" class="prom-ctrl-order-btn ${modoOrden === 'promocion' ? 'active' : ''}" onclick="cambiarOrdenGrillaPromocion('promocion', '${escaparHtmlGrilla(nombreHoja)}')">
+              Orden Planilla Promoción (Mérito)
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="prom-ctrl-scroll">
+        <table class="prom-ctrl-table">
+          <thead>
+            <tr>
+              <th rowspan="2" class="col-sticky-nro">N°</th>
+              <th rowspan="2" class="col-sticky-alumno">APELLIDO Y NOMBRE</th>
+              ${materiasConfig.map(m => `<th colspan="3" class="area-end">${m.titulo}</th>`).join('')}
+              <th colspan="3" style="background:#1e3a8a;">PROMEDIO GENERAL</th>
+            </tr>
+            <tr>
+              ${materiasConfig.map(() => `
+                <th>1°C</th>
+                <th>2°C</th>
+                <th class="area-end" style="color:#93c5fd;">Prom.</th>
+              `).join('')}
+              <th style="background:#1e40af;">1°C</th>
+              <th style="background:#1e40af;">2°C</th>
+              <th style="background:#1d4ed8; color:#fef08a; font-weight:700;">Anual</th>
+            </tr>
+          </thead>
+          <tbody>
+  `;
+
+  const dniSeleccionado = String((selectAlumno && selectAlumno.value) || window.dniAlumnoActual || '');
+
+  lista.forEach((al, idx) => {
+    const nroMostrar = modoOrden === 'promocion' ? (al.ordenPromocion || (idx + 1)) : (al.ordenCurso || (idx + 1));
+    const esActivo = dniSeleccionado && String(al.dni) === dniSeleccionado;
+    const tieneDesaprobadas = al.cantDesaprobadas > 0;
+
+    const p1GenNum = al.promGeneral1C !== '' ? Number(al.promGeneral1C) : NaN;
+    const p2GenNum = al.promGeneral2C !== '' ? Number(al.promGeneral2C) : NaN;
+    const p1GenDesap = !isNaN(p1GenNum) && p1GenNum < 6.0;
+    const p2GenDesap = !isNaN(p2GenNum) && p2GenNum < 6.0;
+
+    let celdaPromAnual = '';
+    if (!tieneDesaprobadas && al.promGeneral !== '') {
+      const numAnual = Number(String(al.promGeneral).replace(/,/g, '.'));
+      const claseColorAnual = (!isNaN(numAnual) && numAnual >= 6.0) ? 'cell-aprobado-prom' : 'cell-desaprobado';
+      // Aprobó todas las materias: coincide 100% con el PROM. ANUAL de la Planilla de Promoción y se pinta en verde
+      celdaPromAnual = `<td class="cell-prom-general ${claseColorAnual}" title="Promedio Anual Oficial en Planilla de Promoción: ${escaparHtmlGrilla(al.promGeneral)}">${escaparHtmlGrilla(al.promGeneral)}</td>`;
+    } else {
+      // Si en cualquier materia algún cuatrimestre o el promedio es menor a 6 (o falta nota), el Promedio Anual queda vacío
+      celdaPromAnual = `<td class="cell-prom-general" title="Queda vacío porque tiene materia(s) sin aprobar (< 6.00 o sin calificación)."></td>`;
+    }
+
+    html += `
+      <tr class="${esActivo ? 'prom-row-active' : ''}" data-prom-row-dni="${escaparHtmlGrilla(al.dni)}">
+        <td class="col-sticky-nro">${nroMostrar}</td>
+        <td class="col-sticky-alumno" title="${escaparHtmlGrilla(al.apellidoNombre)}">
+          <button type="button" class="prom-ctrl-student-btn" onclick="seleccionarAlumnoDesdeTablaPromocion('${escaparHtmlGrilla(al.dni)}')">
+            ${escaparHtmlGrilla(al.apellidoNombre)}
+          </button>
+        </td>
+        ${materiasConfig.map(m => {
+          const res = al[m.key];
+          return (
+            renderCeldaNota(res.p1, res.p1Desaprobado) +
+            renderCeldaNota(res.p2, res.p2Desaprobado) +
+            renderCeldaPromArea(res)
+          );
+        }).join('')}
+        ${renderCeldaNota(al.promGeneral1C, p1GenDesap)}
+        ${renderCeldaNota(al.promGeneral2C, p2GenDesap)}
+        ${celdaPromAnual}
+      </tr>
+    `;
+  });
+
+  html += `
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+
+  formDiv.innerHTML = html;
+  formDiv.setAttribute('data-prom-rendered', 'true');
+}
+
+window.cambiarOrdenGrillaPromocion = function(nuevoModo, nombreHoja) {
+  window._modoOrdenTablaPromocion = nuevoModo;
+  const formDiv = document.getElementById(`form-${String(nombreHoja || 'PLANILLA_PROMOCION').replace(/\s+/g, '_')}`);
+  if (formDiv && window._ultimosDatosPromocionCurso) {
+    dibujarContenidoGrillaControlPromocion(formDiv, nombreHoja, window._ultimosDatosPromocionCurso);
+  }
+};
+
+window.recargarGrillaControlPromocion = function(nombreHoja) {
+  const formDiv = document.getElementById(`form-${String(nombreHoja || 'PLANILLA_PROMOCION').replace(/\s+/g, '_')}`);
+  if (formDiv) {
+    renderizarGrillaControlPromocion(formDiv, nombreHoja, true);
+  }
+};
+
+window.seleccionarAlumnoDesdeTablaPromocion = function(dni) {
+  if (!dni || !selectAlumno) return;
+  selectAlumno.value = dni;
+  window.dniAlumnoActual = dni;
+  const selectorVisible = selectAlumno.parentElement && selectAlumno.parentElement.querySelector('input.select-dropdown');
+  const opcionSeleccionada = selectAlumno.options[selectAlumno.selectedIndex];
+  if (selectorVisible && opcionSeleccionada) {
+    selectorVisible.value = opcionSeleccionada.textContent;
+  }
+  document.querySelectorAll('tr[data-prom-row-dni]').forEach(tr => {
+    tr.classList.toggle('prom-row-active', tr.getAttribute('data-prom-row-dni') === String(dni));
+  });
+  actualizarEstadoHojasSidebar();
+};
+
+// ============================================================================
+// GRILLA DE CONTROL DE PROMEDIOS (1°C / 2°C / PROMEDIO ANUAL) PARA MATERIAS ESPECIALES
+// ============================================================================
+async function obtenerDatosConsolidadosEspecialCurso(forzarRecargaHermano = false) {
+  const cursoDatos = cursoCompleto;
+  if (!cursoDatos || !Array.isArray(cursoDatos.students)) {
+    throw new Error('No se encontraron los datos del curso especial.');
+  }
+
+  const nombreCurso = String((selectPlanilla && selectPlanilla.value) || window.currentPlanillaNombre || '').trim();
+  const infoEsp = typeof parsePlanillaInfo === 'function' ? parsePlanillaInfo(nombreCurso) : {};
+  const infoG = typeof extraerGradoYSeccionGlobal === 'function' ? extraerGradoYSeccionGlobal(nombreCurso) : {};
+
+  const gradoVal = infoEsp.grado || (infoG.grado && infoG.grado !== 99 ? String(infoG.grado) : '');
+  const seccionVal = (infoEsp.seccion || infoG.seccion || '').toUpperCase();
+  const materiaVal = infoEsp.materia || '';
+  const esActualSegundo = Boolean(infoEsp.esSegundo === 2 || infoG.esSegundoCuatri === 1);
+
+  const nombresMateriaLegibles = {
+    'ED_FISICA': 'EDUCACIÓN FÍSICA',
+    'MUSICA': 'EDUCACIÓN ARTÍSTICA: MÚSICA',
+    'PLASTICA': 'EDUCACIÓN ARTÍSTICA: PLÁSTICA',
+    'INGLES': 'LENGUA EXTRANJERA: INGLÉS',
+    'TECNOLOGIA': 'TECNOLOGÍA'
+  };
+  const tituloMateria = nombresMateriaLegibles[materiaVal] || 'ÁREA ESPECIAL';
+
+  const cacheKeyEsp = `ESP_${window.currentPlanillaDbId || ''}_${currentSpreadsheetId || ''}_${nombreCurso}`;
+  let mapaCalifsHermano = {};
+  let planillaHermana = null;
+  let hermanoDbId = null;
+
+  if (!forzarRecargaHermano && window._cacheHermanoPromocion && window._cacheHermanoPromocion[cacheKeyEsp]) {
+    const cachedH = window._cacheHermanoPromocion[cacheKeyEsp];
+    mapaCalifsHermano = cachedH.mapaCalifsHermano || {};
+    planillaHermana = cachedH.planillaHermana || null;
+    hermanoDbId = cachedH.hermanoDbId || null;
+  } else {
+    try {
+      if (typeof supabaseClient !== 'undefined' && supabaseClient) {
+        const { data: dbPlanillas } = await supabaseClient
+          .from('planillas')
+          .select('id, nombre, spreadsheet_id');
+
+        if (Array.isArray(dbPlanillas)) {
+          const planillaActualDbId = window.currentPlanillaDbId;
+          const planillaActualSpreadsheetId = String(currentSpreadsheetId || '');
+
+          planillaHermana = dbPlanillas.find(p => {
+            if (planillaActualDbId && Number(p.id) === Number(planillaActualDbId)) return false;
+            if (planillaActualSpreadsheetId && (String(p.spreadsheet_id) === planillaActualSpreadsheetId || String(p.id) === planillaActualSpreadsheetId)) return false;
+
+            const infP = typeof parsePlanillaInfo === 'function' ? parsePlanillaInfo(p.nombre) : {};
+            return infP.esEspecial &&
+                   String(infP.grado) === String(gradoVal) &&
+                   String(infP.seccion).toUpperCase() === String(seccionVal) &&
+                   infP.materia === materiaVal &&
+                   Boolean(infP.esSegundo === 2) !== esActualSegundo;
+          });
+
+          if (planillaHermana && planillaHermana.id) {
+            hermanoDbId = planillaHermana.id;
+          }
         }
       }
 
-      // 3. Alumnos SIN promedio anual (o empate total): ordenados estrictamente por Apellido y Nombre
-      const compAp = (a.apellido || '').localeCompare(b.apellido || '', 'es', { sensitivity: 'base' });
-      if (compAp !== 0) return compAp;
-      return (a.nombre || '').localeCompare(b.nombre || '', 'es', { sensitivity: 'base' });
+      if (hermanoDbId && typeof supabaseClient !== 'undefined' && supabaseClient) {
+        const { data: califsH } = await supabaseClient
+          .from('calificaciones')
+          .select('alumno_dni, nombre_hoja, valores')
+          .eq('planilla_id', hermanoDbId);
+
+        if (Array.isArray(califsH)) {
+          califsH.forEach(c => {
+            const rawDni = String(c.alumno_dni || '').trim();
+            const cleanDni = rawDni.replace(/[^0-9]/g, '');
+            const vals = c.valores || {};
+            if (!mapaCalifsHermano[rawDni]) mapaCalifsHermano[rawDni] = {};
+            mapaCalifsHermano[rawDni][c.nombre_hoja] = vals;
+            if (cleanDni && cleanDni !== rawDni) {
+              if (!mapaCalifsHermano[cleanDni]) mapaCalifsHermano[cleanDni] = {};
+              mapaCalifsHermano[cleanDni][c.nombre_hoja] = vals;
+            }
+          });
+        }
+
+        window._cacheHermanoPromocion[cacheKeyEsp] = {
+          mapaCalifsHermano,
+          planillaHermana,
+          hermanoDbId
+        };
+      }
+    } catch (errHermEsp) {
+      console.warn('Aviso consultando cuatrimestre hermano de materia especial:', errHermEsp);
+    }
+  }
+
+  const hojaEspecialActual = (cursoDatos.sheetOrder || []).find(h => {
+    const u = String(h || '').toUpperCase();
+    return u !== 'DATOS' && !u.includes('PROMOCION') && !u.includes('AUDITORIA');
+  }) || 'NOTAS_ÁREAS_ESPECIALES';
+
+  const extraerPromedioCuatrimestreEspecial = (datosHojasObj) => {
+    if (!datosHojasObj) return '';
+    for (const [h, vals] of Object.entries(datosHojasObj)) {
+      const hUp = String(h || '').toUpperCase();
+      if (hUp === 'DATOS' || hUp.includes('PROMOCION') || hUp.includes('AUDITORIA')) continue;
+      if (typeof extraerNotaFinalEspecial === 'function') {
+        const notaCalc = extraerNotaFinalEspecial(vals);
+        if (notaCalc !== '') return notaCalc;
+      }
+      // Fallback a cualquier columna de promedio o nota numérica
+      let sumaCentavos = 0, cant = 0;
+      for (const [k, v] of Object.entries(vals || {})) {
+        if (esCabeceraNotaRequerida(k, h)) {
+          const num = Number(String(v || '').trim().replace(/,/g, '.'));
+          if (!isNaN(num) && num > 0) {
+            sumaCentavos += Math.round(num * 100);
+            cant++;
+          }
+        }
+      }
+      if (cant > 0) {
+        return (Math.trunc(sumaCentavos / cant + 1e-9) / 100).toFixed(2);
+      }
+    }
+    return '';
+  };
+
+  const alumnosActivos = cursoDatos.students.filter(alumno => {
+    if (typeof obtenerNumeroOrdenEspecial === 'function') {
+      const numeroOrden = obtenerNumeroOrdenEspecial(alumno, hojaEspecialActual);
+      if (numeroOrden === Number.MAX_SAFE_INTEGER) return false;
+    }
+    const datos = (alumno.datosHojas && alumno.datosHojas.DATOS) || {};
+    const oculto = String(obtenerValorCampo(datos, 'OCULTO') || '').toUpperCase().trim();
+    const estado = obtenerValorCampo(datos, 'ACTIVOS') !== undefined
+      ? obtenerValorCampo(datos, 'ACTIVOS')
+      : (obtenerValorCampo(datos, 'ACTIVO') !== undefined ? obtenerValorCampo(datos, 'ACTIVO') : obtenerValorCampo(datos, 'ESTADO'));
+    const activo = estado === undefined || ['TRUE', 'VERDADERO', 'SI', 'SÍ', '1'].includes(String(estado).toUpperCase().trim());
+    return !['SI', 'SÍ', 'TRUE'].includes(oculto) && activo;
+  });
+
+  const listaAlumnos = alumnosActivos.map((st, idx) => {
+    const datosDatos = (st.datosHojas && st.datosHojas.DATOS) || {};
+    const dni = String(st.dni || obtenerValorCampo(datosDatos, 'DNI') || '').trim();
+    const dniLimpio = dni.replace(/[^0-9]/g, '');
+
+    let apellido = String(obtenerValorCampo(datosDatos, 'APELLIDO') || '').trim();
+    let nombre = String(obtenerValorCampo(datosDatos, 'NOMBRE') || '').trim();
+    if (!apellido && st.nombreCompleto) {
+      const partes = st.nombreCompleto.split(',');
+      apellido = partes[0] ? partes[0].trim() : st.nombreCompleto;
+      nombre = partes[1] ? partes[1].trim() : '';
+    }
+    const apellidoNombre = nombre ? `${apellido.toUpperCase()}, ${nombre}` : (apellido.toUpperCase() || st.nombreCompleto || dni);
+
+    const cHermano = mapaCalifsHermano[dni] || mapaCalifsHermano[dniLimpio] || {};
+    const c1 = esActualSegundo ? cHermano : (st.datosHojas || {});
+    const c2 = esActualSegundo ? (st.datosHojas || {}) : cHermano;
+
+    const p1Raw = extraerPromedioCuatrimestreEspecial(c1);
+    const p2Raw = extraerPromedioCuatrimestreEspecial(c2);
+
+    const num1 = p1Raw !== '' ? Number(String(p1Raw).replace(/,/g, '.')) : NaN;
+    const num2 = p2Raw !== '' ? Number(String(p2Raw).replace(/,/g, '.')) : NaN;
+    const p1Valido = !isNaN(num1) && num1 > 0;
+    const p2Valido = !isNaN(num2) && num2 > 0;
+
+    const p1 = p1Valido ? (Math.trunc(num1 * 100 + 1e-9) / 100).toFixed(2) : '';
+    const p2 = p2Valido ? (Math.trunc(num2 * 100 + 1e-9) / 100).toFixed(2) : '';
+    const p1Desaprobado = p1Valido && num1 < 6.0;
+    const p2Desaprobado = p2Valido && num2 < 6.0;
+
+    let promGeneral = '';
+    let promGeneralNum = NaN;
+    let promGeneralDesaprobado = false;
+
+    if (p1Valido && p2Valido) {
+      promGeneralNum = Math.trunc(((num1 + num2) / 2) * 100 + 1e-9) / 100;
+      promGeneral = promGeneralNum.toFixed(2);
+      // En materias especiales: se marca en rojo si el promedio general da menos de 6 (o si desaprobó el 2°C)
+      promGeneralDesaprobado = promGeneralNum < 6.0;
+    }
+
+    return {
+      dni,
+      orden: idx + 1,
+      apellidoNombre,
+      p1,
+      p2,
+      p1Desaprobado,
+      p2Desaprobado,
+      promGeneral,
+      promGeneralNum,
+      promGeneralDesaprobado
+    };
+  });
+
+  return {
+    gradoTexto: gradoVal ? `${gradoVal}°` : '',
+    seccionTexto: seccionVal,
+    tituloMateria,
+    planillaHermana,
+    alumnos: listaAlumnos
+  };
+}
+
+async function renderizarGrillaControlPromocionEspecial(formDiv, nombreHoja, forzarRecarga = false) {
+  if (!formDiv) return;
+
+  // Asegurar que los estilos de la tabla de promoción estén inyectados
+  if (!document.getElementById('estilos-grilla-promocion-control')) {
+    await renderizarGrillaControlPromocion(document.createElement('div'), nombreHoja, false).catch(() => {});
+  }
+
+  formDiv.innerHTML = `
+    <div class="prom-ctrl-wrapper">
+      <div class="center-align" style="padding: 36px 16px;">
+        <div class="preloader-wrapper small active">
+          <div class="spinner-layer spinner-blue-only">
+            <div class="circle-clipper left"><div class="circle"></div></div>
+            <div class="gap-patch"><div class="circle"></div></div>
+            <div class="circle-clipper right"><div class="circle"></div></div>
+          </div>
+        </div>
+        <p style="color: #475569; margin-top: 12px; font-weight: 500;">Consolidando promedios del 1° y 2° Cuatrimestre del Área Especial...</p>
+      </div>
+    </div>
+  `;
+
+  try {
+    const datosEsp = await obtenerDatosConsolidadosEspecialCurso(forzarRecarga);
+    const lista = datosEsp.alumnos || [];
+    const totalAlumnos = lista.length;
+    const totalAprobados = lista.filter(a => a.promGeneral !== '' && !a.promGeneralDesaprobado && !a.p2Desaprobado).length;
+    const totalMenosDe6 = lista.filter(a => a.p1Desaprobado || a.p2Desaprobado || a.promGeneralDesaprobado).length;
+
+    const dniSeleccionado = String((selectAlumno && selectAlumno.value) || window.dniAlumnoActual || '');
+
+    let html = `
+      <div class="prom-ctrl-wrapper">
+        <div class="prom-ctrl-header-card">
+          <div class="prom-ctrl-title-block">
+            <h6>
+              <i class="material-icons" style="color:#1565c0; font-size:1.35rem;">assessment</i>
+              Promedios 1° y 2° Cuatrimestre — ${escaparHtmlGrilla(datosEsp.tituloMateria)} (${escaparHtmlGrilla(datosEsp.gradoTexto)} "${escaparHtmlGrilla(datosEsp.seccionTexto)}")
+            </h6>
+            <p>
+              Muestra el promedio del <strong>1° Cuatrimestre</strong>, <strong>2° Cuatrimestre</strong> y el <strong>Promedio General de los 2 Cuatrimestres</strong> del área especial.
+              Se marca en <strong style="color:#c62828;">rojo</strong> cuando el cuatrimestre o el promedio general es menor a <strong>6.00</strong>.
+            </p>
+          </div>
+          <div class="prom-ctrl-actions">
+            <button type="button" class="waves-effect waves-light btn-small white blue-text text-darken-3" style="border: 1px solid #90caf9; font-weight:600;" onclick="recargarGrillaControlPromocionEspecial('${escaparHtmlGrilla(nombreHoja)}')" title="Volver a sincronizar notas de 1° y 2° Cuatrimestre">
+              <i class="material-icons left" style="margin-right:4px;">refresh</i>Actualizar
+            </button>
+            <button type="button" class="waves-effect waves-light btn red darken-3" style="font-weight:600;" onclick="generarPdfControlPromocionEspecial(this, '${escaparHtmlGrilla(nombreHoja)}')" title="Exportar esta planilla de promedios de 1° y 2° Cuatrimestre a PDF">
+              <i class="material-icons left">picture_as_pdf</i>Exportar a PDF
+            </button>
+          </div>
+        </div>
+
+        <div class="prom-ctrl-kpi-bar">
+          <div class="prom-ctrl-legend">
+            <span class="prom-ctrl-legend-item">
+              <strong>Total:</strong> ${totalAlumnos} alumnos
+            </span>
+            <span class="prom-ctrl-legend-item" style="color:#15803d;">
+              <span class="prom-ctrl-dot" style="background:#16a34a;"></span>
+              Promedio General &ge; 6.00: <strong>${totalAprobados}</strong>
+            </span>
+            <span class="prom-ctrl-legend-item" style="color:#c62828;">
+              <span class="prom-ctrl-dot" style="background:#dc2626;"></span>
+              Con nota o promedio &lt; 6.00 (en rojo): <strong>${totalMenosDe6}</strong>
+            </span>
+          </div>
+        </div>
+
+        <div class="prom-ctrl-scroll">
+          <table class="prom-ctrl-table" style="min-width: 640px;">
+            <thead>
+              <tr>
+                <th rowspan="2" class="col-sticky-nro">N°</th>
+                <th rowspan="2" class="col-sticky-alumno">APELLIDO Y NOMBRE</th>
+                <th colspan="3" style="background:#1e3a8a;">${escaparHtmlGrilla(datosEsp.tituloMateria)}</th>
+              </tr>
+              <tr>
+                <th style="width:140px;">1° Cuatrimestre</th>
+                <th style="width:140px;">2° Cuatrimestre</th>
+                <th style="width:160px; background:#1d4ed8; color:#fef08a; font-weight:700;">Promedio General (1° y 2° C)</th>
+              </tr>
+            </thead>
+            <tbody>
+    `;
+
+    lista.forEach((al) => {
+      const esActivo = dniSeleccionado && String(al.dni) === dniSeleccionado;
+      const tdP1 = al.p1 !== ''
+        ? `<td class="${al.p1Desaprobado ? 'cell-desaprobado' : ''}" style="font-size:0.88rem;">${escaparHtmlGrilla(al.p1)}</td>`
+        : `<td style="color:#94a3b8;">-</td>`;
+      const tdP2 = al.p2 !== ''
+        ? `<td class="${al.p2Desaprobado ? 'cell-desaprobado' : ''}" style="font-size:0.88rem;">${escaparHtmlGrilla(al.p2)}</td>`
+        : `<td style="color:#94a3b8;">-</td>`;
+
+      let tdProm = `<td class="cell-prom-general" style="color:#94a3b8;">-</td>`;
+      if (al.promGeneral !== '') {
+        const clsProm = al.promGeneralDesaprobado ? 'cell-desaprobado' : 'cell-aprobado-prom';
+        tdProm = `<td class="cell-prom-general ${clsProm}" style="font-size:0.9rem;">${escaparHtmlGrilla(al.promGeneral)}</td>`;
+      }
+
+      html += `
+        <tr class="${esActivo ? 'prom-row-active' : ''}" data-prom-row-dni="${escaparHtmlGrilla(al.dni)}">
+          <td class="col-sticky-nro">${al.orden}</td>
+          <td class="col-sticky-alumno" title="${escaparHtmlGrilla(al.apellidoNombre)}">
+            <button type="button" class="prom-ctrl-student-btn" onclick="seleccionarAlumnoDesdeTablaPromocion('${escaparHtmlGrilla(al.dni)}')">
+              ${escaparHtmlGrilla(al.apellidoNombre)}
+            </button>
+          </td>
+          ${tdP1}
+          ${tdP2}
+          ${tdProm}
+        </tr>
+      `;
     });
+
+    html += `
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    formDiv.innerHTML = html;
+    formDiv.setAttribute('data-prom-rendered', 'true');
+  } catch (errEsp) {
+    console.error('Error renderizando grilla de promedios de materia especial:', errEsp);
+    formDiv.innerHTML = `
+      <div class="row">
+        <div class="col s12 center-align" style="margin-top: 30px; margin-bottom: 30px;">
+          <i class="material-icons" style="font-size: 3.5rem; color: #c62828;">error_outline</i>
+          <h6 style="color: #424242; font-weight: 700;">No se pudo cargar la tabla de promedios del Área Especial</h6>
+          <p style="color: #757575;">${escaparHtmlGrilla(errEsp.message || String(errEsp))}</p>
+        </div>
+      </div>
+    `;
+  }
+}
+
+window.recargarGrillaControlPromocionEspecial = function(nombreHoja) {
+  const formDiv = document.getElementById(`form-${String(nombreHoja || 'PLANILLA_PROMOCION').replace(/\s+/g, '_')}`);
+  if (formDiv) {
+    renderizarGrillaControlPromocionEspecial(formDiv, nombreHoja, true);
+  }
+};
+
+window.generarPdfControlPromocionEspecial = async function(btnElement, nombreHoja, ventanaVisorExistente = null) {
+  const iconoOriginal = btnElement ? btnElement.innerHTML : '';
+  if (btnElement) {
+    btnElement.disabled = true;
+    btnElement.innerHTML = '<i class="material-icons left">hourglass_empty</i>Generando...';
+  }
+
+  const jsPdfLib = (window.jspdf && window.jspdf.jsPDF) || window.jsPDF;
+  if (!jsPdfLib || typeof jsPdfLib !== 'function') {
+    if (btnElement) {
+      btnElement.disabled = false;
+      btnElement.innerHTML = iconoOriginal;
+    }
+    M.toast({ html: '❌ Librería PDF no disponible en el navegador.', classes: 'red darken-3' });
+    return;
+  }
+
+  let ventanaVisor = ventanaVisorExistente;
+  if (!ventanaVisor) {
+    const loadingUrl = new URL('pdf-loading.html', window.location.href);
+    loadingUrl.searchParams.set('hoja', 'Promedios 1° y 2° Cuatrimestre');
+    loadingUrl.searchParams.set('papel', 'A4');
+    loadingUrl.searchParams.set('orientacion', 'VERTICAL');
+    ventanaVisor = window.open(loadingUrl.toString(), '_blank');
+  }
+
+  try {
+    M.toast({ html: '⚡ Generando PDF de Promedios 1° y 2° Cuatrimestre...', classes: 'blue darken-2', displayLength: 2500 });
+
+    const datosEsp = await obtenerDatosConsolidadosEspecialCurso(false);
+    const lista = datosEsp.alumnos || [];
+
+    const doc = new jsPdfLib({
+      orientation: 'portrait',
+      unit: 'pt',
+      format: 'a4'
+    });
+
+    const pageWidth = doc.internal.pageSize.getWidth();
+    const margenLateral = 24;
+    const anchoDisponible = pageWidth - (margenLateral * 2);
+    const añoActual = String(new Date().getFullYear());
+    const turnoTexto = (String(datosEsp.seccionTexto || 'A').toUpperCase() >= 'G') ? 'TARDE' : 'MAÑANA';
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(0, 0, 0);
+    doc.text(`PLANILLA DE PROMEDIOS (1° Y 2° CUATRIMESTRE) - ${datosEsp.tituloMateria}`, pageWidth / 2, 22, { align: 'center' });
+
+    doc.setFontSize(10);
+    const textoEscuela = 'ESCUELA Nº 101 "Ntra. Sra. de la Misericordia"';
+    doc.text(textoEscuela, pageWidth / 2, 36, { align: 'center' });
+
+    const imgLogo = document.querySelector('img[src*="escudo"]');
+    if (imgLogo && imgLogo.complete && imgLogo.naturalWidth > 0) {
+      try {
+        const textWidthEsc = doc.getTextWidth(textoEscuela);
+        const logoX = (pageWidth / 2) + (textWidthEsc / 2) + 12;
+        doc.addImage(imgLogo, 'PNG', logoX, 20, 14.4, 20);
+      } catch (eLogo) {}
+    }
+
+    doc.setFontSize(9);
+    const subEncabezado = `GRADO: ${datosEsp.gradoTexto}    SECCIÓN: "${datosEsp.seccionTexto}"    TURNO: ${turnoTexto}    AÑO: ${añoActual}`;
+    doc.text(subEncabezado, pageWidth / 2, 50, { align: 'center' });
+
+    const head = [
+      [
+        { content: 'N°', rowSpan: 2, styles: { halign: 'center', valign: 'middle' } },
+        { content: 'APELLIDO Y NOMBRE', rowSpan: 2, styles: { halign: 'left', valign: 'middle' } },
+        { content: datosEsp.tituloMateria, colSpan: 3, styles: { halign: 'center', valign: 'middle' } }
+      ],
+      [
+        { content: '1° Cuatrimestre', styles: { halign: 'center', valign: 'middle' } },
+        { content: '2° Cuatrimestre', styles: { halign: 'center', valign: 'middle' } },
+        { content: 'Promedio General', styles: { halign: 'center', valign: 'middle' } }
+      ]
+    ];
+
+    const bodyRows = lista.map(al => [
+      String(al.orden),
+      al.apellidoNombre,
+      al.p1 || '-',
+      al.p2 || '-',
+      al.promGeneral || '-'
+    ]);
+
+    doc.autoTable({
+      head,
+      body: bodyRows,
+      startY: 58,
+      tableWidth: anchoDisponible,
+      theme: 'grid',
+      styles: {
+        fontSize: 8.5,
+        cellPadding: 4,
+        textColor: [0, 0, 0],
+        lineColor: [0, 0, 0],
+        lineWidth: 0.5,
+        valign: 'middle'
+      },
+      headStyles: {
+        fillColor: [240, 244, 248],
+        textColor: [0, 0, 0],
+        fontStyle: 'bold',
+        fontSize: 8.5,
+        lineColor: [0, 0, 0],
+        lineWidth: 0.5
+      },
+      columnStyles: {
+        0: { cellWidth: 32, halign: 'center', fontStyle: 'bold' },
+        1: { cellWidth: anchoDisponible - 32 - 95 - 95 - 105, halign: 'left' },
+        2: { cellWidth: 95, halign: 'center' },
+        3: { cellWidth: 95, halign: 'center' },
+        4: { cellWidth: 105, halign: 'center', fontStyle: 'bold' }
+      },
+      margin: { top: 58, left: margenLateral, right: margenLateral, bottom: 24 },
+      didParseCell: function(data) {
+        if (data.section === 'body') {
+          const al = lista[data.row.index];
+          if (!al) return;
+          if (data.column.index === 2 && al.p1Desaprobado) {
+            data.cell.styles.textColor = [198, 40, 40];
+            data.cell.styles.fillColor = [254, 242, 242];
+            data.cell.styles.fontStyle = 'bold';
+          } else if (data.column.index === 3 && al.p2Desaprobado) {
+            data.cell.styles.textColor = [198, 40, 40];
+            data.cell.styles.fillColor = [254, 242, 242];
+            data.cell.styles.fontStyle = 'bold';
+          } else if (data.column.index === 4 && al.promGeneral !== '') {
+            if (al.promGeneralDesaprobado) {
+              data.cell.styles.textColor = [198, 40, 40];
+              data.cell.styles.fillColor = [254, 226, 226];
+              data.cell.styles.fontStyle = 'bold';
+            } else {
+              data.cell.styles.textColor = [21, 128, 61];
+              data.cell.styles.fillColor = [240, 253, 244];
+              data.cell.styles.fontStyle = 'bold';
+            }
+          }
+        }
+      }
+    });
+
+    const blobPdf = doc.output('blob');
+    const blobUrl = URL.createObjectURL(blobPdf);
+    if (ventanaVisor && !ventanaVisor.closed) {
+      ventanaVisor.location.replace(blobUrl);
+    } else {
+      window.open(blobUrl, '_blank');
+    }
+
+    if (btnElement) {
+      btnElement.disabled = false;
+      btnElement.innerHTML = iconoOriginal;
+    }
+    M.toast({ html: '✅ PDF generado con éxito', classes: 'green darken-2' });
+  } catch (errPdf) {
+    console.error('Error generando PDF de promedios de materia especial:', errPdf);
+    if (ventanaVisor && !ventanaVisor.closed) ventanaVisor.close();
+    if (btnElement) {
+      btnElement.disabled = false;
+      btnElement.innerHTML = iconoOriginal;
+    }
+    M.toast({ html: '❌ Error generando PDF: ' + (errPdf.message || errPdf), classes: 'red darken-3' });
+  }
+};
+
+window.generarPdfControlPromediosGrado = async function(btnElement) {
+  const iconoOriginal = btnElement ? btnElement.innerHTML : '';
+  if (btnElement) {
+    btnElement.disabled = true;
+    btnElement.innerHTML = '<i class="material-icons left">hourglass_empty</i>Generando...';
+  }
+
+  const jsPdfLib = (window.jspdf && window.jspdf.jsPDF) || window.jsPDF;
+  if (!jsPdfLib || typeof jsPdfLib !== 'function') {
+    if (btnElement) {
+      btnElement.disabled = false;
+      btnElement.innerHTML = iconoOriginal;
+    }
+    M.toast({ html: '❌ Librería PDF no disponible en el navegador.', classes: 'red darken-3' });
+    return;
+  }
+
+  const loadingUrl = new URL('pdf-loading.html', window.location.href);
+  loadingUrl.searchParams.set('hoja', 'Tabla Comparativa 1° y 2° Cuatrimestre');
+  loadingUrl.searchParams.set('papel', 'LEGAL');
+  loadingUrl.searchParams.set('orientacion', 'HORIZONTAL');
+  const ventanaVisor = window.open(loadingUrl.toString(), '_blank');
+
+  try {
+    M.toast({ html: '⚡ Generando PDF comparativo de 1° y 2° Cuatrimestre...', classes: 'blue darken-2', displayLength: 2500 });
+
+    const datosProm = window._ultimosDatosPromocionCurso || await obtenerDatosConsolidadosPromocionCurso(false);
+    const modoOrden = window._modoOrdenTablaPromocion || 'curso';
+    const lista = modoOrden === 'promocion' ? datosProm.alumnosCalculados : datosProm.alumnosPorCurso;
+
+    const doc = new jsPdfLib({
+      orientation: 'landscape',
+      unit: 'pt',
+      format: 'legal'
+    });
+
+    const pageWidth = doc.internal.pageSize.getWidth(); // 1008 pt
+    const margenLateral = 14;
+    const anchoDisponible = pageWidth - (margenLateral * 2);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.setTextColor(0, 0, 0);
+    doc.text(`CONTROL DE PROMEDIOS POR CUATRIMESTRE Y PROMOCIÓN ANUAL (${datosProm.añoTexto})`, pageWidth / 2, 18, { align: 'center' });
+
+    doc.setFontSize(9.5);
+    const textoEscuela = 'ESCUELA Nº 101 "Ntra. Sra. de la Misericordia"';
+    doc.text(textoEscuela, pageWidth / 2, 30, { align: 'center' });
+
+    doc.setFontSize(8.5);
+    const subEncabezado = `GRADO: ${datosProm.gradoTexto}    SECCIÓN: "${datosProm.seccionTexto}"    TURNO: ${datosProm.turnoTexto}    AÑO: ${datosProm.añoTexto}`;
+    doc.text(subEncabezado, pageWidth / 2, 41, { align: 'center' });
+
+    const materiasConfig = [
+      { titulo: 'LENGUA', key: 'resLeng' },
+      { titulo: 'MATEMÁTICA', key: 'resMat' },
+      { titulo: 'CS. SOCIALES', key: 'resSoc' },
+      { titulo: 'CS. NATURALES', key: 'resNat' },
+      { titulo: 'ED. FÍSICA', key: 'resEf' },
+      { titulo: 'ED. ARTÍSTICA', key: 'resArt' },
+      { titulo: 'LENG. EXTRANJERA', key: 'resIng' }
+    ];
+
+    const head1 = [
+      { content: 'N°', rowSpan: 2, styles: { halign: 'center', valign: 'middle' } },
+      { content: 'APELLIDO Y NOMBRE', rowSpan: 2, styles: { halign: 'left', valign: 'middle' } },
+      ...materiasConfig.map(m => ({ content: m.titulo, colSpan: 3, styles: { halign: 'center', valign: 'middle' } })),
+      { content: 'PROM. GENERAL', colSpan: 3, styles: { halign: 'center', valign: 'middle' } }
+    ];
+
+    const head2 = [];
+    materiasConfig.forEach(() => {
+      head2.push({ content: '1°C', styles: { halign: 'center' } });
+      head2.push({ content: '2°C', styles: { halign: 'center' } });
+      head2.push({ content: 'Prom.', styles: { halign: 'center', fontStyle: 'bold' } });
+    });
+    head2.push({ content: '1°C', styles: { halign: 'center' } });
+    head2.push({ content: '2°C', styles: { halign: 'center' } });
+    head2.push({ content: 'Anual', styles: { halign: 'center', fontStyle: 'bold' } });
+
+    const bodyRows = lista.map((al, idx) => {
+      const nro = modoOrden === 'promocion' ? (al.ordenPromocion || (idx + 1)) : (al.ordenCurso || (idx + 1));
+      const fila = [String(nro), al.apellidoNombre];
+      materiasConfig.forEach(m => {
+        const r = al[m.key] || {};
+        fila.push(r.p1 || '-');
+        fila.push(r.p2 || '-');
+        fila.push(r.desaprobada ? '' : (r.nota || ''));
+      });
+      fila.push(al.promGeneral1C || '-');
+      fila.push(al.promGeneral2C || '-');
+      fila.push((al.cantDesaprobadas === 0 && al.promGeneral) ? al.promGeneral : '');
+      return fila;
+    });
+
+    doc.autoTable({
+      head: [head1, head2],
+      body: bodyRows,
+      startY: 46,
+      tableWidth: anchoDisponible,
+      theme: 'grid',
+      styles: {
+        fontSize: 6.8,
+        cellPadding: 2,
+        textColor: [0, 0, 0],
+        lineColor: [0, 0, 0],
+        lineWidth: 0.4,
+        valign: 'middle',
+        halign: 'center'
+      },
+      headStyles: {
+        fillColor: [240, 244, 248],
+        textColor: [0, 0, 0],
+        fontStyle: 'bold',
+        fontSize: 6.8,
+        lineColor: [0, 0, 0],
+        lineWidth: 0.4
+      },
+      columnStyles: {
+        0: { cellWidth: 22, fontStyle: 'bold' },
+        1: { cellWidth: 162, halign: 'left' }
+      },
+      margin: { top: 46, left: margenLateral, right: margenLateral, bottom: 16 },
+      didParseCell: function(data) {
+        if (data.section === 'body') {
+          const al = lista[data.row.index];
+          if (!al) return;
+          const colIdx = data.column.index;
+          if (colIdx >= 2 && colIdx < 23) {
+            const matIdx = Math.floor((colIdx - 2) / 3);
+            const subCol = (colIdx - 2) % 3;
+            const res = al[materiasConfig[matIdx].key];
+            if (!res) return;
+            if (subCol === 0 && res.p1Desaprobado) {
+              data.cell.styles.textColor = [198, 40, 40];
+              data.cell.styles.fillColor = [254, 242, 242];
+              data.cell.styles.fontStyle = 'bold';
+            } else if (subCol === 1 && res.p2Desaprobado) {
+              data.cell.styles.textColor = [198, 40, 40];
+              data.cell.styles.fillColor = [254, 242, 242];
+              data.cell.styles.fontStyle = 'bold';
+            } else if (subCol === 2 && !res.desaprobada && res.nota) {
+              data.cell.styles.textColor = [21, 128, 61];
+              data.cell.styles.fillColor = [240, 253, 244];
+              data.cell.styles.fontStyle = 'bold';
+            }
+          } else if (colIdx === 23) {
+            const n1 = Number(al.promGeneral1C);
+            if (!isNaN(n1) && n1 > 0 && n1 < 6.0) {
+              data.cell.styles.textColor = [198, 40, 40];
+              data.cell.styles.fillColor = [254, 242, 242];
+              data.cell.styles.fontStyle = 'bold';
+            }
+          } else if (colIdx === 24) {
+            const n2 = Number(al.promGeneral2C);
+            if (!isNaN(n2) && n2 > 0 && n2 < 6.0) {
+              data.cell.styles.textColor = [198, 40, 40];
+              data.cell.styles.fillColor = [254, 242, 242];
+              data.cell.styles.fontStyle = 'bold';
+            }
+          } else if (colIdx === 25 && al.cantDesaprobadas === 0 && al.promGeneral) {
+            data.cell.styles.textColor = [21, 128, 61];
+            data.cell.styles.fillColor = [220, 252, 231];
+            data.cell.styles.fontStyle = 'bold';
+          }
+        }
+      }
+    });
+
+    const blobPdf = doc.output('blob');
+    const blobUrl = URL.createObjectURL(blobPdf);
+    if (ventanaVisor && !ventanaVisor.closed) {
+      ventanaVisor.location.replace(blobUrl);
+    } else {
+      window.open(blobUrl, '_blank');
+    }
+
+    if (btnElement) {
+      btnElement.disabled = false;
+      btnElement.innerHTML = iconoOriginal;
+    }
+    M.toast({ html: '✅ PDF de tabla comparativa generado con éxito', classes: 'green darken-2' });
+  } catch (errPdfG) {
+    console.error('Error generando PDF comparativo de grado:', errPdfG);
+    if (ventanaVisor && !ventanaVisor.closed) ventanaVisor.close();
+    if (btnElement) {
+      btnElement.disabled = false;
+      btnElement.innerHTML = iconoOriginal;
+    }
+    M.toast({ html: '❌ Error generando PDF: ' + (errPdfG.message || errPdfG), classes: 'red darken-3' });
+  }
+};
+
+async function generarPdfPlanillaPromocionJsPdf(btnElement, nombreHoja, orientacion, tamañoPapel, ventanaVisor) {
+  const iconoOriginal = btnElement ? btnElement.innerHTML : '';
+  if (btnElement) {
+    btnElement.disabled = true;
+    btnElement.innerHTML = '<i class="material-icons">hourglass_empty</i>';
+  }
+
+  const jsPdfLib = (window.jspdf && window.jspdf.jsPDF) || window.jsPDF;
+  if (!jsPdfLib || typeof jsPdfLib !== 'function') {
+    console.warn("jsPDF no disponible en cliente, recurriendo a servidor fallback...");
+    if (typeof generarPdfEnServidorFallback === 'function') {
+      generarPdfEnServidorFallback(btnElement, nombreHoja, orientacion, tamañoPapel, ventanaVisor);
+    }
+    return;
+  }
+
+  try {
+    M.toast({ html: '⚡ Generando planilla de promoción anual (ambos cuatrimestres)...', classes: 'blue darken-2', displayLength: 2500 });
+
+    // 1. Obtener datos consolidados usando el motor unificado (garantiza coincidencia 100% con la tabla en pantalla)
+    const datosConsolidados = await obtenerDatosConsolidadosPromocionCurso(false);
+    const {
+      añoTexto,
+      gradoTexto,
+      seccionTexto,
+      turnoTexto,
+      alumnos,
+      alumnosCalculados
+    } = datosConsolidados;
+
+    // 2. Configurar documento (Portrait Legal estricto conforme al formato oficial ministerial)
+    const doc = new jsPdfLib({
+      orientation: 'portrait',
+      unit: 'pt',
+      format: 'legal'
+    });
+
+    const pageWidth = doc.internal.pageSize.getWidth(); // 612 pt
+    const pageHeight = doc.internal.pageSize.getHeight(); // 1008 pt
+    const margenLateral = 16;
+    const anchoDisponible = pageWidth - (margenLateral * 2); // 580 pt
+
+    // Línea 1: PLANILLA DE PROMOCIÓN AÑO    [AÑO]
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.setTextColor(0, 0, 0);
+    doc.text(`PLANILLA DE PROMOCIÓN AÑO    ${añoTexto}`, pageWidth / 2, 18, { align: 'center' });
+
+    // Línea 2: ESCUELA Nº 101 "Ntra. Sra. de la Misericordia"
+    doc.setFontSize(10);
+    const textoEscuela = 'ESCUELA Nº 101 "Ntra. Sra. de la Misericordia"';
+    doc.text(textoEscuela, pageWidth / 2, 30, { align: 'center' });
+
+    // Escudo Institucional (a la derecha del nombre de la escuela, tal como en el formato ministerial)
+    const imgLogo = document.querySelector('img[src*="escudo"]');
+    if (imgLogo && imgLogo.complete && imgLogo.naturalWidth > 0) {
+      try {
+        const textWidthEsc = doc.getTextWidth(textoEscuela);
+        const logoX = (pageWidth / 2) + (textWidthEsc / 2) + 12;
+        doc.addImage(imgLogo, 'PNG', logoX, 15, 14.4, 20);
+      } catch (eLogo) {
+        console.warn('Aviso: no se pudo dibujar el escudo en el PDF:', eLogo);
+      }
+    }
+
+    // Línea 3: GRADO: 4°    SECCIÓN: "A"    TURNO: MAÑANA    AÑO: 2026
+    doc.setFontSize(8.5);
+    const subEncabezado = `GRADO: ${gradoTexto}    SECCIÓN: "${seccionTexto}"    TURNO: ${turnoTexto}    AÑO: ${añoTexto}`;
+    doc.text(subEncabezado, pageWidth / 2, 42, { align: 'center' });
 
     // 7. Estadísticas de promoción
     let aprobadosV = 0, aprobadosM = 0;
@@ -10092,8 +11382,9 @@ async function obtenerDatosCompletosBoletines(grado, seccion, esSegundo, dniFilt
       const v2 = Number(String(n2Str || '').replace(/,/g, '.'));
       const vC = Number(String(coloqStr || '').replace(/,/g, '.'));
       if (!isNaN(vC) && vC >= 6.0) return truncarPromedio(vC);
-      if (!isNaN(v1) && !isNaN(v2) && v1 >= 6.0 && v2 >= 6.0) {
-        return truncarPromedio((v1 + v2) / 2);
+      if (!isNaN(v1) && !isNaN(v2) && v1 > 0 && v2 >= 6.0) {
+        const prom = Math.trunc(((v1 + v2) / 2) * 100 + 1e-9) / 100;
+        if (prom >= 6.0) return prom.toFixed(2);
       }
       return '';
     };
@@ -10105,9 +11396,10 @@ async function obtenerDatosCompletosBoletines(grado, seccion, esSegundo, dniFilt
       }
       const v1 = Number(String(n1Str).trim().replace(/,/g, '.'));
       const v2 = Number(String(n2Str).trim().replace(/,/g, '.'));
-      // Por reglamento (igual que en Planilla de Promoción), si alguno de los 2 cuatrimestres es < 6, no se carga el promedio
-      if (!isNaN(v1) && !isNaN(v2) && v1 >= 6.0 && v2 >= 6.0) {
-        return truncarPromedio((v1 + v2) / 2);
+      // Por reglamento (igual que en Planilla de Promoción): aprueba si 2°C >= 6.00 y el promedio entre 1°C y 2°C es >= 6.00
+      if (!isNaN(v1) && !isNaN(v2) && v1 > 0 && v2 >= 6.0) {
+        const prom = Math.trunc(((v1 + v2) / 2) * 100 + 1e-9) / 100;
+        if (prom >= 6.0) return prom.toFixed(2);
       }
       return '';
     };
