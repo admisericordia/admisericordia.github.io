@@ -39,7 +39,7 @@ function iniciarModuloMigracion(modoInicial) {
     modoInicial = modoInicial || 'cuatrimestre';
 
     const modalExistente = document.getElementById('modal-migracion');
-    if (modalExistente && document.getElementById('panel-modo-pase-grado') && document.getElementById('sync-alcance-select')) {
+    if (modalExistente && document.getElementById('panel-modo-pase-grado') && document.getElementById('sync-alcance-select') && document.getElementById('panel-modo-ciclo-2027')) {
         const inst = M.Modal.getInstance(modalExistente) || M.Modal.init(modalExistente);
         inst.open();
         if (typeof window.cambiarModoMigracionPrincipal === 'function') {
@@ -83,6 +83,9 @@ function iniciarModuloMigracion(modoInicial) {
             }
             .modo-main-tab.tab-sync.active {
                 background: #00796b; color: white; box-shadow: 0 2px 6px rgba(0, 121, 107, 0.25);
+            }
+            .modo-main-tab.tab-ciclo2027.active {
+                background: #0d9488; color: white; box-shadow: 0 2px 6px rgba(13, 148, 136, 0.28);
             }
 
             .stat-chip {
@@ -145,12 +148,15 @@ function iniciarModuloMigracion(modoInicial) {
             <div class="modal-content">
                 <!-- Barra Superior de Modos -->
                 <div style="display:flex; justify-content:space-between; align-items:center; border-bottom: 2px solid #e2e8f0; padding-bottom: 10px; margin-bottom: 12px; flex-shrink: 0;">
-                    <div style="display:flex; gap:8px;">
+                    <div style="display:flex; gap:8px; flex-wrap:wrap;">
                         <button type="button" class="modo-main-tab active" id="tab-btn-cuatrimestre" data-mode="cuatrimestre">
                             <i class="material-icons" style="font-size:18px;">sync_alt</i>1º a 2º Cuatrimestre
                         </button>
                         <button type="button" class="modo-main-tab tab-pase" id="tab-btn-pase-grado" data-mode="pase-grado">
                             <i class="material-icons" style="font-size:18px;">school</i>Pase de Grado Anual
+                        </button>
+                        <button type="button" class="modo-main-tab tab-ciclo2027" id="tab-btn-ciclo-2027" data-mode="ciclo-2027">
+                            <i class="material-icons" style="font-size:18px;">how_to_reg</i>Inscriptos 2027 + Historial 2026
                         </button>
                         <button type="button" class="modo-main-tab tab-sync" id="tab-btn-sync-sheets" data-mode="sync-sheets">
                             <i class="material-icons" style="font-size:18px;">cloud_sync</i>Sincronización Sheets
@@ -481,6 +487,140 @@ function iniciarModuloMigracion(modoInicial) {
                     </div>
                     <div id="sync-consola-content" style="background:#0f172a; color:#e2e8f0; font-family:monospace; font-size:0.75rem; padding:10px 12px; border-radius:0 0 6px 6px; max-height:165px; overflow-y:auto; line-height:1.45; white-space:pre-wrap;">> Sistema sincronizador listo. Selecciona el alcance y presiona "SINCRONIZAR AHORA".</div>
                 </div>
+
+                <!-- ======================================================== -->
+                <!-- SECCIÓN 4: APERTURA CICLO 2027 (INSCRIPTOS + HISTORIAL)  -->
+                <!-- ======================================================== -->
+                <div id="panel-modo-ciclo-2027" style="display:none;">
+                    <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+                        <div>
+                            <h6 style="color:#0f766e; font-weight:800; margin:0; display:flex; align-items:center; gap:8px;">
+                                <i class="material-icons">how_to_reg</i>Apertura Ciclo Lectivo 2027 — Inscriptos (1º y 2º Ciclo) e Historial 2026
+                            </h6>
+                            <p style="font-size:0.73rem; color:#475569; margin:2px 0 0 0; line-height:1.35;">
+                                Importa inscriptos desde <b>portalmiser (1º Ciclo)</b> y <b>portalmiser2ciclo (2º Ciclo)</b> con todos los datos personales/progenitores/auxiliares, archiva las notas 2026 de 1º a 5º en el historial multi-año y depura egresados de 6º grado 2026 (incluyendo auditoría).
+                            </p>
+                        </div>
+                        <button id="btn-cargar-comparativa-2027" type="button" class="btn waves-effect waves-light teal darken-2" style="font-size:0.75rem; font-weight:700; height:36px; line-height:36px; border-radius:8px;">
+                            <i class="material-icons left" style="line-height:36px;">cloud_download</i>Consultar Portales 2027 y Padrón 2026
+                        </button>
+                    </div>
+
+                    <!-- Opciones de Ejecución y Filtros -->
+                    <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:10px; padding:10px 12px; margin-bottom:8px;">
+                        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap:8px; align-items:end;">
+                            <div>
+                                <label style="display:block; font-size:0.7rem; font-weight:700; color:#334155; text-transform:uppercase; margin-bottom:2px;">Filtrar Vista</label>
+                                <select id="c2027-filtro-estado" class="browser-default" style="height:32px; font-size:0.78rem; font-weight:600; border:1px solid #94a3b8; border-radius:6px; padding:0 6px; background:#fff; width:100%;">
+                                    <option value="TODOS" selected>📋 Todos (Inscriptos + No Inscriptos + 6º)</option>
+                                    <option value="INSCRIPTO_PORTAL">🟢 Solo Inscriptos en Portal (1º y 2º Ciclo)</option>
+                                    <option value="NO_INSCRIPTO_2026">🟠 Solo Alumnos 2026 NO Inscriptos en Portal</option>
+                                    <option value="EGRESADO_6TO">🗑️ Solo Egresados 6º Grado 2026 (A borrar)</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label style="display:block; font-size:0.7rem; font-weight:700; color:#334155; text-transform:uppercase; margin-bottom:2px;">Grado Destino 2027</label>
+                                <select id="c2027-filtro-grado" class="browser-default" style="height:32px; font-size:0.78rem; font-weight:600; border:1px solid #94a3b8; border-radius:6px; padding:0 6px; background:#fff; width:100%;">
+                                    <option value="TODOS" selected>Todos los grados (1° a 6°)</option>
+                                    <option value="1">1° Grado 2027</option>
+                                    <option value="2">2° Grado 2027</option>
+                                    <option value="3">3° Grado 2027</option>
+                                    <option value="4">4° Grado 2027</option>
+                                    <option value="5">5° Grado 2027</option>
+                                    <option value="6">6° Grado 2027</option>
+                                    <option value="EGRESADO">6° Grado 2026 (Egresados)</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label style="display:block; font-size:0.7rem; font-weight:700; color:#334155; text-transform:uppercase; margin-bottom:2px;">Sección 2027</label>
+                                <select id="c2027-filtro-seccion" class="browser-default" style="height:32px; font-size:0.78rem; font-weight:600; border:1px solid #94a3b8; border-radius:6px; padding:0 6px; background:#fff; width:100%;">
+                                    <option value="TODAS" selected>Todas (A - L)</option>
+                                    <option value="A">A</option><option value="B">B</option><option value="C">C</option>
+                                    <option value="D">D</option><option value="E">E</option><option value="F">F</option>
+                                    <option value="G">G</option><option value="H">H</option><option value="I">I</option>
+                                    <option value="J">J</option><option value="K">K</option><option value="L">L</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label style="display:block; font-size:0.7rem; font-weight:700; color:#334155; text-transform:uppercase; margin-bottom:2px;">Buscar DNI / Apellido</label>
+                                <input id="c2027-filtro-texto" type="search" class="browser-default" placeholder="Ej: 56730283 o PONCE" style="height:32px; font-size:0.78rem; border:1px solid #94a3b8; border-radius:6px; padding:0 8px; background:#fff; width:100%; box-sizing:border-box;" />
+                            </div>
+                        </div>
+
+                        <!-- Checkboxes de operaciones -->
+                        <div style="margin-top:8px; padding-top:8px; border-top:1px dashed #cbd5e1; display:flex; flex-wrap:wrap; gap:14px; align-items:center; justify-content:space-between;">
+                            <div style="display:flex; flex-wrap:wrap; gap:14px; align-items:center;">
+                                <label style="display:inline-flex; align-items:center; cursor:pointer; color:#0f172a; font-size:0.75rem; font-weight:700;">
+                                    <input type="checkbox" id="c2027-chk-archivar-2026" class="filled-in" checked="checked" />
+                                    <span style="padding-left:24px;">1. Guardar Historial 2026 completo (1° a 5° en JSON comprimido)</span>
+                                </label>
+                                <label style="display:inline-flex; align-items:center; cursor:pointer; color:#b91c1c; font-size:0.75rem; font-weight:700;">
+                                    <input type="checkbox" id="c2027-chk-purgar-6to" class="filled-in" checked="checked" />
+                                    <span style="padding-left:24px;">2. Borrar egresados 6° 2026 (+ liberar Auditoría)</span>
+                                </label>
+                                <label style="display:inline-flex; align-items:center; cursor:pointer; color:#0369a1; font-size:0.75rem; font-weight:700;">
+                                    <input type="checkbox" id="c2027-chk-limpiar-notas" class="filled-in" checked="checked" />
+                                    <span style="padding-left:24px;">3. Limpiar notas 2026 de planillas tras archivar</span>
+                                </label>
+                            </div>
+                            <div style="display:flex; gap:6px; align-items:center;">
+                                <button type="button" id="btn-c2027-incluir-no-inscriptos" class="btn-flat waves-effect" style="background:#fef3c7; color:#92400e; border:1px solid #fde68a; font-size:0.7rem; font-weight:700; height:26px; line-height:24px; padding:0 8px; border-radius:6px;">
+                                    Incluir No Inscriptos en 2027
+                                </button>
+                                <button type="button" id="btn-c2027-excluir-no-inscriptos" class="btn-flat waves-effect" style="background:#f1f5f9; color:#475569; border:1px solid #cbd5e1; font-size:0.7rem; font-weight:700; height:26px; line-height:24px; padding:0 8px; border-radius:6px;">
+                                    Dejar No Inscriptos Inactivos
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- KPIs Resumen Comparativa -->
+                    <div id="c2027-kpi-bar" style="display:none; margin-bottom:8px;">
+                        <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center; justify-content:space-between; background:#fff; border:1px solid #e2e8f0; border-radius:8px; padding:6px 10px;">
+                            <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+                                <span class="stat-chip total">Inscriptos 1º Ciclo: <b id="c2027-stat-1ciclo">0</b></span>
+                                <span class="stat-chip total" style="background:#ede9fe; color:#5b21b6;">Inscriptos 2º Ciclo: <b id="c2027-stat-2ciclo">0</b></span>
+                                <span class="stat-chip promovidos">Nuevos / Jardín: <b id="c2027-stat-nuevos">0</b></span>
+                                <span class="stat-chip coloquio">2026 No Inscriptos: <b id="c2027-stat-no-inscriptos">0</b></span>
+                                <span class="stat-chip repitentes">6º Grado 2026 a Borrar: <b id="c2027-stat-egresados">0</b></span>
+                            </div>
+                            <span id="c2027-stat-mostrando" style="font-size:0.73rem; font-weight:700; color:#475569;"></span>
+                        </div>
+                    </div>
+
+                    <!-- Tabla Comparativa Interactiva -->
+                    <div id="c2027-tabla-wrapper" style="border:1px solid #e2e8f0; border-radius:8px; overflow:hidden; background:#fff; max-height: calc(96vh - 380px); overflow-y:auto;">
+                        <table class="tabla-pase striped" style="width:100%; border-collapse:collapse;">
+                            <thead>
+                                <tr>
+                                    <th style="width:30px; text-align:center;">
+                                        <label><input type="checkbox" id="c2027-check-todos" checked="checked" class="filled-in" /><span></span></label>
+                                    </th>
+                                    <th style="width:85px;">DNI</th>
+                                    <th>Alumno (Apellido y Nombre)</th>
+                                    <th style="width:45px; text-align:center;">Sexo</th>
+                                    <th style="width:110px; text-align:center;">Curso 2026</th>
+                                    <th style="width:145px; text-align:center;">Origen / Estado</th>
+                                    <th style="width:130px; text-align:center;">Ficha Familiar</th>
+                                    <th style="width:185px;">Acción Ciclo 2027</th>
+                                    <th style="width:110px; text-align:center;">Curso 2027</th>
+                                </tr>
+                            </thead>
+                            <tbody id="c2027-tabla-body">
+                                <tr><td colspan="9" style="text-align:center; padding:24px; color:#64748b;">Presiona <b>"Consultar Portales 2027 y Padrón 2026"</b> para cargar la comparativa entre las bases de inscripción y el padrón actual.</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Consola de Progreso y Simulación Ciclo 2027 -->
+                    <div id="c2027-consola-container" style="display:none; margin-top:8px;">
+                        <div style="background:#1e293b; color:#f8fafc; border-radius:6px 6px 0 0; padding:6px 12px; font-size:0.75rem; font-weight:700; display:flex; justify-content:space-between; align-items:center;">
+                            <span><i class="material-icons left" style="font-size:16px;">terminal</i>Consola de Apertura de Ciclo Lectivo 2027</span>
+                            <span id="c2027-consola-resumen" style="color:#94a3b8; font-size:0.7rem;"></span>
+                        </div>
+                        <div id="c2027-consola-content" style="background:#0f172a; color:#e2e8f0; font-family:monospace; font-size:0.74rem; padding:10px 12px; border-radius:0 0 6px 6px; max-height:175px; overflow-y:auto; line-height:1.45; white-space:pre-wrap;"></div>
+                    </div>
+                </div>
             </div>
             
 <!-- Modal Footer con botones contextuados -->
@@ -493,7 +633,7 @@ function iniciarModuloMigracion(modoInicial) {
                 </div>
 
                 <!-- Footer para Pase de Grado -->
-                <div id="footer-pase-grado" style="display:none; width:100%; display:none; justify-content:flex-end; gap:10px;">
+                <div id="footer-pase-grado" style="display:none; width:100%; justify-content:flex-end; gap:10px;">
                     <button id="btn-simular-pase" type="button" class="btn waves-effect waves-light blue-grey darken-3" style="font-weight:700; font-size:0.78rem; height:38px; line-height:38px; border-radius:6px;">
                         <i class="material-icons left">science</i>Simular Pase (Dry-Run)
                     </button>
@@ -501,6 +641,22 @@ function iniciarModuloMigracion(modoInicial) {
                         <i class="material-icons left">send</i>APLICAR PASE DE GRADO DEFINITIVO
                     </button>
                 </div>
+
+                <!-- Footer para Ciclo 2027 -->
+                <div id="footer-ciclo-2027" style="display:none; width:100%; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                        <button id="btn-simular-ciclo-2027" type="button" class="btn waves-effect waves-light blue-grey darken-3" style="font-weight:700; font-size:0.75rem; height:36px; line-height:36px; border-radius:6px;">
+                            <i class="material-icons left">science</i>1. Simular Ciclo 2027 (Vista Previa)
+                        </button>
+                        <button id="btn-solo-archivar-2026" type="button" class="btn waves-effect waves-light deep-purple darken-2" style="font-weight:700; font-size:0.75rem; height:36px; line-height:36px; border-radius:6px;" title="Guarda o actualiza el historial 2026 de 1° a 5° sin borrar ni alterar las planillas actuales">
+                            <i class="material-icons left">inventory_2</i>Solo Guardar Historial 2026 Ahora
+                        </button>
+                    </div>
+                    <button id="btn-ejecutar-ciclo-2027" type="button" class="btn waves-effect waves-light teal darken-3" style="font-weight:800; font-size:0.76rem; height:38px; line-height:38px; border-radius:6px;">
+                        <i class="material-icons left">rocket_launch</i>APLICAR APERTURA CICLO LECTIVO 2027
+                    </button>
+                </div>
+
                 <!-- Footer para Sincronización -->
                 <div id="footer-sync-sheets" style="display:none; width:100%; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
                     <button id="btn-kill-switch-sync" type="button" class="btn waves-effect waves-light red darken-3" style="font-weight:700; font-size:0.75rem; height:36px; line-height:36px; border-radius:6px;">
@@ -594,44 +750,36 @@ function iniciarModuloMigracion(modoInicial) {
         const tabCuatri = document.getElementById('tab-btn-cuatrimestre');
         const tabPase = document.getElementById('tab-btn-pase-grado');
         const tabSync = document.getElementById('tab-btn-sync-sheets');
+        const tab2027 = document.getElementById('tab-btn-ciclo-2027');
         const panelCuatri = document.getElementById('panel-modo-cuatrimestre');
         const panelPase = document.getElementById('panel-modo-pase-grado');
         const panelSync = document.getElementById('panel-modo-sync-sheets');
+        const panel2027 = document.getElementById('panel-modo-ciclo-2027');
         const footerCuatri = document.getElementById('footer-cuatrimestre');
         const footerPase = document.getElementById('footer-pase-grado');
         const footerSync = document.getElementById('footer-sync-sheets');
+        const footer2027 = document.getElementById('footer-ciclo-2027');
+
+        [tabCuatri, tabPase, tabSync, tab2027].forEach(t => { if (t) t.classList.remove('active'); });
+        [panelCuatri, panelPase, panelSync, panel2027, footerCuatri, footerPase, footerSync, footer2027].forEach(el => { if (el) el.style.display = 'none'; });
 
         if (modo === 'sync-sheets') {
-            if (tabCuatri) tabCuatri.classList.remove('active');
-            if (tabPase) tabPase.classList.remove('active');
             if (tabSync) tabSync.classList.add('active');
-            if (panelCuatri) panelCuatri.style.display = 'none';
-            if (panelPase) panelPase.style.display = 'none';
             if (panelSync) panelSync.style.display = 'block';
-            if (footerCuatri) footerCuatri.style.display = 'none';
-            if (footerPase) footerPase.style.display = 'none';
             if (footerSync) footerSync.style.display = 'flex';
             sincronizarContextoPlanillaAbiertaEnUI();
             actualizarEstadoSyncUI();
         } else if (modo === 'pase-grado') {
-            if (tabCuatri) tabCuatri.classList.remove('active');
-            if (tabSync) tabSync.classList.remove('active');
             if (tabPase) tabPase.classList.add('active');
-            if (panelCuatri) panelCuatri.style.display = 'none';
-            if (panelSync) panelSync.style.display = 'none';
             if (panelPase) panelPase.style.display = 'block';
-            if (footerCuatri) footerCuatri.style.display = 'none';
-            if (footerSync) footerSync.style.display = 'none';
             if (footerPase) footerPase.style.display = 'flex';
+        } else if (modo === 'ciclo-2027') {
+            if (tab2027) tab2027.classList.add('active');
+            if (panel2027) panel2027.style.display = 'block';
+            if (footer2027) footer2027.style.display = 'flex';
         } else {
-            if (tabPase) tabPase.classList.remove('active');
-            if (tabSync) tabSync.classList.remove('active');
             if (tabCuatri) tabCuatri.classList.add('active');
-            if (panelPase) panelPase.style.display = 'none';
-            if (panelSync) panelSync.style.display = 'none';
             if (panelCuatri) panelCuatri.style.display = 'block';
-            if (footerPase) footerPase.style.display = 'none';
-            if (footerSync) footerSync.style.display = 'none';
             if (footerCuatri) footerCuatri.style.display = 'block';
         }
     }
@@ -639,6 +787,7 @@ function iniciarModuloMigracion(modoInicial) {
 
     document.getElementById('tab-btn-cuatrimestre').addEventListener('click', () => cambiarModoMigracionPrincipal('cuatrimestre'));
     document.getElementById('tab-btn-pase-grado').addEventListener('click', () => cambiarModoMigracionPrincipal('pase-grado'));
+    document.getElementById('tab-btn-ciclo-2027')?.addEventListener('click', () => cambiarModoMigracionPrincipal('ciclo-2027'));
 
     // Activar modo inicial solicitado
     cambiarModoMigracionPrincipal(modoInicial);
@@ -1572,6 +1721,963 @@ function iniciarModuloMigracion(modoInicial) {
         });
     }
 
+    // ================================================================
+    // LÓGICA DE APERTURA CICLO LECTIVO 2027 (INSCRIPTOS + HISTORIAL 2026)
+    // ================================================================
+    let listaCandidatos2027 = [];
+    let ciclo2027EnCurso = false;
+
+    const btnCargarComp2027 = document.getElementById('btn-cargar-comparativa-2027');
+    const tabla2027Body = document.getElementById('c2027-tabla-body');
+    const kpiBar2027 = document.getElementById('c2027-kpi-bar');
+    const consola2027Container = document.getElementById('c2027-consola-container');
+    const consola2027Content = document.getElementById('c2027-consola-content');
+    const consola2027Resumen = document.getElementById('c2027-consola-resumen');
+    const filtroEstado2027 = document.getElementById('c2027-filtro-estado');
+    const filtroGrado2027 = document.getElementById('c2027-filtro-grado');
+    const filtroSeccion2027 = document.getElementById('c2027-filtro-seccion');
+    const filtroTexto2027 = document.getElementById('c2027-filtro-texto');
+    const checkTodos2027 = document.getElementById('c2027-check-todos');
+
+    function logConsola2027(msg) {
+        if (!consola2027Content) return;
+        consola2027Container.style.display = 'block';
+        consola2027Content.textContent += `[${new Date().toLocaleTimeString('es-AR')}] ${msg}\n`;
+        consola2027Content.scrollTop = consola2027Content.scrollHeight;
+    }
+
+    function mapearFichaInscriptoADatosHoja(studentData, dni, apellido, nombre, sexo, fechaNac, targetGrado, targetSeccion) {
+        const sd = (studentData && typeof studentData === 'object') ? studentData : {};
+        const datos = {
+            'DNI': String(dni || '').trim(),
+            'APELLIDO': String(apellido || sd['apellido completo'] || sd.apellido || '').trim(),
+            'NOMBRE': String(nombre || sd['nombre completo'] || sd.nombre || '').trim(),
+            'GRADO': targetGrado ? `${targetGrado}°` : '',
+            'SECCION': String(targetSeccion || '').trim().toUpperCase(),
+            'SEXO': String(sexo || sd.sexo || '').trim().toUpperCase(),
+            'LUGAR DE NAC.': String(sd['lugar de nacimiento'] || '').trim(),
+            'FECHA DE NAC': String(fechaNac || sd['fecha de nacimiento'] || '').trim(),
+            'DIRECCIÓN': String(sd.domicilio || sd.direccion || '').trim(),
+            'LUGAR DE BAUTISMO': String(sd['lugar de bautismo'] || '').trim(),
+            'FECHA DE BAUTISMO': String(sd['fecha de bautismo'] || '').trim(),
+            'APELLIDO Y NOMBRE PROGENITOR A': String(sd['apellido y nombre progenitor a'] || '').trim(),
+            'DNI PROG A': String(sd['dni progenitor a'] || '').trim(),
+            'TELF. CELULAR PROG A': String(sd['telefono celular progenitor a'] || '').trim(),
+            'TELF. FIJO PROG A': String(sd['telefono fijo progenitor a'] || '').trim(),
+            'PROFESIÓN PROG A': String(sd['profesion progenitor a'] || '').trim(),
+            'LUGAR DE TRABAJO PROG A': String(sd['lugar de trabajo progenitor a'] || '').trim(),
+            'HORARIO PROG A': String(sd['horario de trabajo'] || '').trim(),
+            'APELLIDO Y NOMBRE PROGENITOR B': String(sd['apellido y nombre progenitor b'] || '').trim(),
+            'DNI PROG B': String(sd['dni progenitor b'] || '').trim(),
+            'TELF. CELULAR PROG B': String(sd['telefono celular progenitor b'] || '').trim(),
+            'TELF. FIJO PROG B': String(sd['telefono fijo progenitor b'] || '').trim(),
+            'PROFESIÓN PROG B': String(sd['profesion progenitor b'] || '').trim(),
+            'LUGAR DE TRABAJO PROG B': String(sd['lugar de trabajo progenitor b'] || '').trim(),
+            'HORARIO PROG B': String(sd['horario de trabajo progenitor b'] || '').trim(),
+            'APELLIDO Y NOMBRE AUXILIAR': String(sd['apellido y nombre auxiliar'] || '').trim(),
+            'DNI AUXILIAR': String(sd['dni auxiliar'] || '').trim(),
+            'TELF. CELULAR AUXILIAR': String(sd['telefono celular auxiliar'] || '').trim(),
+            'TELF. FIJO AUXILIAR': String(sd['telefono fijo auxiliar'] || '').trim(),
+            'ACTIVOS': 'TRUE',
+            'ESTADO': 'TRUE',
+            'OCULTO': 'NO'
+        };
+
+        // Si el formulario incluye Auxiliar 2, guardarlo también y agregar nota en OBSERVACIONES
+        const aux2Nom = String(sd['apellido y nombre auxiliar 2'] || '').trim();
+        const aux2Dni = String(sd['dni auxiliar 2'] || '').trim();
+        const aux2Cel = String(sd['telefono celular auxiliar 2'] || '').trim();
+        const aux2Fijo = String(sd['telefono fijo auxiliar 2'] || '').trim();
+        if (aux2Nom || aux2Dni || aux2Cel || aux2Fijo) {
+            datos['APELLIDO Y NOMBRE AUXILIAR 2'] = aux2Nom;
+            datos['DNI AUXILIAR 2'] = aux2Dni;
+            datos['TELF. CELULAR AUXILIAR 2'] = aux2Cel;
+            datos['TELF. FIJO AUXILIAR 2'] = aux2Fijo;
+            const partesAux2 = [
+                aux2Nom ? `Auxiliar 2: ${aux2Nom}` : '',
+                aux2Dni ? `DNI: ${aux2Dni}` : '',
+                aux2Cel ? `Cel: ${aux2Cel}` : '',
+                aux2Fijo ? `Fijo: ${aux2Fijo}` : ''
+            ].filter(Boolean).join(' | ');
+            datos['OBSERVACIONES'] = partesAux2;
+        }
+        return datos;
+    }
+
+    async function cargarComparativaCiclo2027() {
+        if (!btnCargarComp2027) return;
+        btnCargarComp2027.disabled = true;
+        btnCargarComp2027.innerHTML = '<i class="material-icons left">loop</i>Consultando bases...';
+        tabla2027Body.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:26px; color:#0f766e;"><i class="material-icons" style="vertical-align:middle; margin-right:6px;">cloud_sync</i>Consultando inscriptos en <b>portalmiser (1º Ciclo)</b>, <b>portalmiser2ciclo (2º Ciclo)</b> y padrón 2026...</td></tr>';
+
+        try {
+            const client = window.supabaseClient;
+            if (!client) throw new Error('Cliente Supabase no disponible.');
+
+            // 1. Consultar Edge Function de inscriptos (1º y 2º ciclo) y padrón 2026 en paralelo
+            const edgeUrl = `${supabaseUrl}/functions/v1/fetch-student-registrations`;
+
+            const [respEdge, rows2026, rowsAlumnos] = await Promise.all([
+                fetch(edgeUrl, {
+                    method: 'GET',
+                    headers: {
+                        apikey: supabaseKey,
+                        Authorization: `Bearer ${supabaseKey}`
+                    }
+                }).then(r => r.json()),
+                (async () => {
+                    const all = [];
+                    for (let from = 0; ; from += 1000) {
+                        const { data, error } = await client
+                            .from('alumnos_2do_cuatrimestre')
+                            .select('dni, apellido, nombre, grado, seccion, activo, oculto, promedio_anual, promovido, grado_inscripcion, cantidad_areas_pendientes, areas_pendientes')
+                            .order('dni', { ascending: true })
+                            .range(from, from + 999);
+                        if (error) throw error;
+                        if (data && data.length > 0) all.push(...data);
+                        if (!data || data.length < 1000) break;
+                    }
+                    return all;
+                })(),
+                (async () => {
+                    const all = [];
+                    for (let from = 0; ; from += 1000) {
+                        const { data, error } = await client
+                            .from('alumnos')
+                            .select('dni, apellido, nombre, sexo, fecha_nacimiento, activo, oculto')
+                            .order('dni', { ascending: true })
+                            .range(from, from + 999);
+                        if (error) throw error;
+                        if (data && data.length > 0) all.push(...data);
+                        if (!data || data.length < 1000) break;
+                    }
+                    return all;
+                })()
+            ]);
+
+            if (!respEdge || !respEdge.ok) {
+                throw new Error((respEdge && respEdge.error) || 'No se pudieron obtener los inscriptos de los portales.');
+            }
+
+            const inscriptosPortal = Array.isArray(respEdge.inscriptos) ? respEdge.inscriptos : [];
+            const mapaInscriptos = new Map();
+            inscriptosPortal.forEach(ins => {
+                const d = String(ins.dni || '').trim();
+                if (d) mapaInscriptos.set(d, ins);
+            });
+
+            const mapaAlumnosBase = new Map();
+            (rowsAlumnos || []).forEach(a => {
+                const d = String(a.dni || '').trim();
+                if (d) mapaAlumnosBase.set(d, a);
+            });
+
+            const mapa2026 = new Map();
+            (rows2026 || []).forEach(r => {
+                const d = String(r.dni || '').trim();
+                if (d) mapa2026.set(d, r);
+            });
+
+            const candidatos = [];
+            const dnisProcesados = new Set();
+
+            // A. Procesar todos los alumnos inscriptos en los portales (1º Ciclo, Jardín y 2º Ciclo)
+            for (const ins of inscriptosPortal) {
+                const dni = String(ins.dni || '').trim();
+                if (!dni) continue;
+                dnisProcesados.add(dni);
+
+                const info2026 = mapa2026.get(dni) || null;
+                const alBase = mapaAlumnosBase.get(dni) || null;
+
+                // Preservar Sexo 'V' o 'M' de la base 2026 si ya es un alumno de la escuela, para no confundir 'M' (Masculino vs Mujer)
+                const sexoExistente = alBase && alBase.sexo ? String(alBase.sexo).trim().toUpperCase() : '';
+                const sexoFinal = (sexoExistente === 'V' || sexoExistente === 'M')
+                    ? sexoExistente
+                    : (ins.sexo === 'V' || ins.sexo === 'M' ? ins.sexo : 'V');
+
+                const grado2027 = Number(ins.grade) >= 1 && Number(ins.grade) <= 6
+                    ? Number(ins.grade)
+                    : (info2026 ? Math.min(6, Number(info2026.grado_inscripcion || (info2026.grado + 1))) : 1);
+                const seccion2027 = /^[A-L]$/.test(String(ins.section || ''))
+                    ? String(ins.section).toUpperCase()
+                    : (info2026 && info2026.seccion ? String(info2026.seccion).toUpperCase() : 'A');
+
+                const sd = ins.student_data || {};
+                const progA = String(sd['apellido y nombre progenitor a'] || '').trim();
+                const progB = String(sd['apellido y nombre progenitor b'] || '').trim();
+                const aux1 = String(sd['apellido y nombre auxiliar'] || '').trim();
+
+                candidatos.push({
+                    dni,
+                    apellido: ins.apellido || (alBase ? alBase.apellido : '') || (info2026 ? info2026.apellido : ''),
+                    nombre: ins.nombre || (alBase ? alBase.nombre : '') || (info2026 ? info2026.nombre : ''),
+                    sexo: sexoFinal,
+                    fechaNacimiento: ins.fecha_nacimiento || (alBase ? alBase.fecha_nacimiento : ''),
+                    grado2026: info2026 ? Number(info2026.grado) : null,
+                    seccion2026: info2026 ? String(info2026.seccion || '').toUpperCase() : null,
+                    promedio2026: info2026 && info2026.promedio_anual != null ? Number(info2026.promedio_anual).toFixed(2) : null,
+                    promovido2026: info2026 ? Boolean(info2026.promovido) : true,
+                    areasPendientes2026: (info2026 && Array.isArray(info2026.areas_pendientes)) ? info2026.areas_pendientes : [],
+                    categoria: 'INSCRIPTO_PORTAL',
+                    origenPortal: ins.origen, // '1_ciclo_primaria', '1_ciclo_jardin', '2_ciclo_primaria'
+                    esNuevoIngreso: !info2026,
+                    tieneFichaPortal: true,
+                    studentData: sd,
+                    resumenFamilia: [progA ? 'Prog.A' : '', progB ? 'Prog.B' : '', aux1 ? 'Aux.' : ''].filter(Boolean).join(' + ') || 'Completa',
+                    accion2027: 'CARGAR_2027',
+                    targetGrado: grado2027,
+                    targetSeccion: seccion2027,
+                    seleccionado: true
+                });
+            }
+
+            // B. Procesar alumnos del ciclo 2026 que NO están inscriptos en los portales
+            for (const r26 of (rows2026 || [])) {
+                const dni = String(r26.dni || '').trim();
+                if (!dni || dnisProcesados.has(dni)) continue;
+                // Ignorar bajas u ocultos de 2026
+                if (r26.activo === false || r26.oculto === true) continue;
+                dnisProcesados.add(dni);
+
+                const alBase = mapaAlumnosBase.get(dni) || {};
+                const grado26 = Number(r26.grado);
+                const seccion26 = String(r26.seccion || 'A').trim().toUpperCase();
+                const sexo26 = String(alBase.sexo || '').trim().toUpperCase();
+
+                if (grado26 === 6) {
+                    // Alumnos de 6º grado 2026 -> Egresan y se descartan/borran para ahorrar almacenamiento
+                    candidatos.push({
+                        dni,
+                        apellido: r26.apellido || alBase.apellido || '',
+                        nombre: r26.nombre || alBase.nombre || '',
+                        sexo: sexo26,
+                        fechaNacimiento: alBase.fecha_nacimiento || '',
+                        grado2026: 6,
+                        seccion2026: seccion26,
+                        promedio2026: r26.promedio_anual != null ? Number(r26.promedio_anual).toFixed(2) : null,
+                        promovido2026: Boolean(r26.promovido),
+                        areasPendientes2026: Array.isArray(r26.areas_pendientes) ? r26.areas_pendientes : [],
+                        categoria: 'EGRESADO_6TO',
+                        origenPortal: 'padron_2026_6to',
+                        esNuevoIngreso: false,
+                        tieneFichaPortal: false,
+                        studentData: null,
+                        resumenFamilia: 'Egresa de 6°',
+                        accion2027: 'BORRAR_EGRESADO_6TO',
+                        targetGrado: 6,
+                        targetSeccion: seccion26,
+                        seleccionado: true
+                    });
+                } else {
+                    // Alumnos de 1º a 5º grado 2026 que aún no llenaron el formulario en portalmiser
+                    const gradoSugerido = r26.promovido ? Math.min(6, grado26 + 1) : grado26;
+                    candidatos.push({
+                        dni,
+                        apellido: r26.apellido || alBase.apellido || '',
+                        nombre: r26.nombre || alBase.nombre || '',
+                        sexo: sexo26,
+                        fechaNacimiento: alBase.fecha_nacimiento || '',
+                        grado2026: grado26,
+                        seccion2026: seccion26,
+                        promedio2026: r26.promedio_anual != null ? Number(r26.promedio_anual).toFixed(2) : null,
+                        promovido2026: Boolean(r26.promovido),
+                        areasPendientes2026: Array.isArray(r26.areas_pendientes) ? r26.areas_pendientes : [],
+                        categoria: 'NO_INSCRIPTO_2026',
+                        origenPortal: 'padron_2026_no_inscripto',
+                        esNuevoIngreso: false,
+                        tieneFichaPortal: false,
+                        studentData: null,
+                        resumenFamilia: 'Sin ficha portal 2027',
+                        accion2027: 'INACTIVO_2027', // Por defecto inactivo, el admin puede elegir incluirlo con 1 clic
+                        targetGrado: gradoSugerido,
+                        targetSeccion: seccion26,
+                        seleccionado: true
+                    });
+                }
+            }
+
+            // Ordenar: Primero Inscriptos en Portal (por grado y sección 2027), luego No Inscriptos 2026, luego Egresados 6º
+            const pesoCat = { 'INSCRIPTO_PORTAL': 1, 'NO_INSCRIPTO_2026': 2, 'EGRESADO_6TO': 3 };
+            candidatos.sort((a, b) => {
+                if (pesoCat[a.categoria] !== pesoCat[b.categoria]) return pesoCat[a.categoria] - pesoCat[b.categoria];
+                if (a.targetGrado !== b.targetGrado) return (a.targetGrado || 9) - (b.targetGrado || 9);
+                if (a.targetSeccion !== b.targetSeccion) return String(a.targetSeccion || '').localeCompare(String(b.targetSeccion || ''));
+                return compararAlumnosParaNuevoOrden(a, b);
+            });
+
+            listaCandidatos2027 = candidatos;
+            actualizarKPIsCiclo2027(respEdge.fuentes);
+            renderTablaComparativa2027();
+            if (kpiBar2027) kpiBar2027.style.display = 'block';
+
+            M.toast({
+                html: `✅ Comparativa cargada: ${inscriptosPortal.length} inscripto(s) en portales y ${rows2026.length} alumno(s) del ciclo 2026.`,
+                classes: 'teal darken-2',
+                displayLength: 4500
+            });
+        } catch (err) {
+            console.error('[Ciclo2027] Error cargando comparativa:', err);
+            tabla2027Body.innerHTML = `<tr><td colspan="9" style="text-align:center; padding:24px; color:#b91c1c;">❌ Error al consultar bases: ${escapeHtml(err.message)}</td></tr>`;
+            M.toast({ html: '❌ Error: ' + err.message, classes: 'red darken-3' });
+        } finally {
+            btnCargarComp2027.disabled = false;
+            btnCargarComp2027.innerHTML = '<i class="material-icons left" style="line-height:36px;">cloud_download</i>Consultar Portales 2027 y Padrón 2026';
+        }
+    }
+
+    function actualizarKPIsCiclo2027(fuentes) {
+        const cant1Ciclo = listaCandidatos2027.filter(c => c.origenPortal === '1_ciclo_primaria' || c.origenPortal === '1_ciclo_jardin').length;
+        const cant2Ciclo = listaCandidatos2027.filter(c => c.origenPortal === '2_ciclo_primaria').length;
+        const cantNuevos = listaCandidatos2027.filter(c => c.categoria === 'INSCRIPTO_PORTAL' && c.esNuevoIngreso).length;
+        const cantNoInsc = listaCandidatos2027.filter(c => c.categoria === 'NO_INSCRIPTO_2026').length;
+        const cantEgresados = listaCandidatos2027.filter(c => c.accion2027 === 'BORRAR_EGRESADO_6TO').length;
+
+        const el1 = document.getElementById('c2027-stat-1ciclo');
+        const el2 = document.getElementById('c2027-stat-2ciclo');
+        const elN = document.getElementById('c2027-stat-nuevos');
+        const elNI = document.getElementById('c2027-stat-no-inscriptos');
+        const elEg = document.getElementById('c2027-stat-egresados');
+
+        if (el1) el1.textContent = String(cant1Ciclo);
+        if (el2) el2.textContent = String(cant2Ciclo);
+        if (elN) elN.textContent = String(cantNuevos);
+        if (elNI) elNI.textContent = String(cantNoInsc);
+        if (elEg) elEg.textContent = String(cantEgresados);
+    }
+
+    function obtenerCandidatosFiltrados2027() {
+        const est = filtroEstado2027 ? filtroEstado2027.value : 'TODOS';
+        const gra = filtroGrado2027 ? filtroGrado2027.value : 'TODOS';
+        const sec = filtroSeccion2027 ? filtroSeccion2027.value : 'TODAS';
+        const txt = normalizarTextoPase(filtroTexto2027 ? filtroTexto2027.value : '');
+
+        return listaCandidatos2027.filter(c => {
+            if (est !== 'TODOS' && c.categoria !== est) return false;
+            if (gra === 'EGRESADO') {
+                if (c.categoria !== 'EGRESADO_6TO') return false;
+            } else if (gra !== 'TODOS') {
+                if (String(c.targetGrado) !== String(gra)) return false;
+            }
+            if (sec !== 'TODAS' && String(c.targetSeccion) !== String(sec)) return false;
+            if (txt) {
+                const blob = normalizarTextoPase(`${c.dni} ${c.apellido} ${c.nombre}`);
+                if (!blob.includes(txt)) return false;
+            }
+            return true;
+        });
+    }
+
+    window.verFichaInscriptoPortal2027 = function(dni) {
+        const cand = listaCandidatos2027.find(c => c.dni === String(dni));
+        if (!cand || !cand.studentData) {
+            M.toast({ html: 'Este alumno no tiene ficha cargada en los portales de inscripción 2027.', classes: 'orange darken-3' });
+            return;
+        }
+        const sd = cand.studentData;
+        const lineas = [
+            `ALUMNO: ${cand.apellido}, ${cand.nombre} (DNI: ${cand.dni})`,
+            `Curso Inscripto 2027: ${cand.targetGrado}° "${cand.targetSeccion}" | Sexo: ${cand.sexo}`,
+            `Fecha Nac.: ${sd['fecha de nacimiento'] || '-'} | Lugar Nac.: ${sd['lugar de nacimiento'] || '-'}`,
+            `Domicilio: ${sd.domicilio || '-'}`,
+            `Bautismo: ${sd['lugar de bautismo'] || '-'} (${sd['fecha de bautismo'] || '-'})`,
+            `----------------------------------------`,
+            `PROGENITOR A: ${sd['apellido y nombre progenitor a'] || '-'} (DNI: ${sd['dni progenitor a'] || '-'})`,
+            `  Celular: ${sd['telefono celular progenitor a'] || '-'} | Fijo: ${sd['telefono fijo progenitor a'] || '-'}`,
+            `  Profesión: ${sd['profesion progenitor a'] || '-'} | Trabajo: ${sd['lugar de trabajo progenitor a'] || '-'} (${sd['horario de trabajo'] || '-'})`,
+            `PROGENITOR B: ${sd['apellido y nombre progenitor b'] || '-'} (DNI: ${sd['dni progenitor b'] || '-'})`,
+            `  Celular: ${sd['telefono celular progenitor b'] || '-'} | Fijo: ${sd['telefono fijo progenitor b'] || '-'}`,
+            `  Profesión: ${sd['profesion progenitor b'] || '-'} | Trabajo: ${sd['lugar de trabajo progenitor b'] || '-'} (${sd['horario de trabajo progenitor b'] || '-'})`,
+            `AUXILIAR 1: ${sd['apellido y nombre auxiliar'] || '-'} (DNI: ${sd['dni auxiliar'] || '-'} | Cel: ${sd['telefono celular auxiliar'] || '-'})`,
+            sd['apellido y nombre auxiliar 2'] ? `AUXILIAR 2: ${sd['apellido y nombre auxiliar 2']} (DNI: ${sd['dni auxiliar 2'] || '-'} | Cel: ${sd['telefono celular auxiliar 2'] || '-'})` : ''
+        ].filter(Boolean).join('\n');
+        window.alert(lineas);
+    };
+
+    function renderTablaComparativa2027() {
+        if (!tabla2027Body) return;
+        const filtrados = obtenerCandidatosFiltrados2027();
+        const mostrandoEl = document.getElementById('c2027-stat-mostrando');
+        if (mostrandoEl) {
+            mostrandoEl.textContent = `Mostrando ${filtrados.length} de ${listaCandidatos2027.length} alumnos`;
+        }
+
+        if (filtrados.length === 0) {
+            tabla2027Body.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:22px; color:#64748b;">No hay alumnos que coincidan con el filtro seleccionado.</td></tr>';
+            return;
+        }
+
+        // Limitar renderizado DOM a 350 filas por vista para máxima fluidez (todos se procesan al ejecutar)
+        const limiteVista = 350;
+        const loteVista = filtrados.slice(0, limiteVista);
+
+        tabla2027Body.innerHTML = loteVista.map(c => {
+            const pesoSexo = obtenerPesoSexoPase(c.sexo);
+            const iconoSexo = pesoSexo === 1 ? '👦 V' : (pesoSexo === 2 ? '👧 M' : '👤 -');
+            const colorSexo = pesoSexo === 1 ? '#0284c7' : (pesoSexo === 2 ? '#db2777' : '#64748b');
+
+            const curso2026Txt = c.grado2026
+                ? `${c.grado2026}° "${c.seccion2026 || '-'}"${c.promedio2026 ? ` (${c.promedio2026})` : ''}`
+                : '<span style="color:#15803d; font-weight:700;">Nuevo Ingreso</span>';
+
+            let badgeOrigen = '';
+            if (c.categoria === 'INSCRIPTO_PORTAL') {
+                const portalNom = c.origenPortal === '2_ciclo_primaria'
+                    ? '2º Ciclo (portalmiser2ciclo)'
+                    : (c.origenPortal === '1_ciclo_jardin' ? 'Jardín ➔ 1º (portalmiser)' : '1º Ciclo (portalmiser)');
+                badgeOrigen = `<span class="badge-situacion badge-promovido" title="Inscripto en ${portalNom}">🟢 ${portalNom}</span>`;
+            } else if (c.categoria === 'NO_INSCRIPTO_2026') {
+                badgeOrigen = `<span class="badge-situacion badge-coloquio" title="Cursó en 2026 pero no figura en las bases de inscripción">🟠 2026 No Inscripto</span>`;
+            } else {
+                badgeOrigen = `<span class="badge-situacion badge-repite" title="Alumno de 6° grado 2026: se descarta/borra para ahorrar espacio">🗑️ 6° 2026 (Egresado)</span>`;
+            }
+
+            const btnFicha = c.tieneFichaPortal
+                ? `<button type="button" class="btn-flat waves-effect" onclick="window.verFichaInscriptoPortal2027('${escapeHtml(c.dni)}')" style="font-size:0.7rem; font-weight:700; color:#0369a1; background:#e0f2fe; padding:0 8px; height:24px; line-height:24px; border-radius:4px;">Ver Ficha (${escapeHtml(c.resumenFamilia)})</button>`
+                : `<span style="font-size:0.7rem; color:#94a3b8;">${escapeHtml(c.resumenFamilia)}</span>`;
+
+            return `
+                <tr data-dni="${escapeHtml(c.dni)}">
+                    <td style="text-align:center;">
+                        <label><input type="checkbox" class="c2027-chk-row filled-in" data-dni="${escapeHtml(c.dni)}" ${c.seleccionado ? 'checked="checked"' : ''} /><span></span></label>
+                    </td>
+                    <td style="font-family:monospace; font-size:0.75rem; font-weight:700; color:#1e293b;">${escapeHtml(c.dni)}</td>
+                    <td>
+                        <div style="font-weight:700; color:#0f172a;">${escapeHtml(c.apellido)}, ${escapeHtml(c.nombre)}</div>
+                    </td>
+                    <td style="text-align:center; font-weight:700; color:${colorSexo}; font-size:0.74rem;">${iconoSexo}</td>
+                    <td style="text-align:center; font-size:0.74rem; color:#334155;">${curso2026Txt}</td>
+                    <td style="text-align:center;">${badgeOrigen}</td>
+                    <td style="text-align:center;">${btnFicha}</td>
+                    <td>
+                        <select class="select-accion-pase c2027-sel-accion" data-dni="${escapeHtml(c.dni)}">
+                            <option value="CARGAR_2027" ${c.accion2027 === 'CARGAR_2027' ? 'selected' : ''}>🟢 Cargar en Grado 2027</option>
+                            <option value="INACTIVO_2027" ${c.accion2027 === 'INACTIVO_2027' ? 'selected' : ''}>⚪ Dejar Inactivo en 2027</option>
+                            <option value="BORRAR_EGRESADO_6TO" ${c.accion2027 === 'BORRAR_EGRESADO_6TO' ? 'selected' : ''}>🗑️ Borrar (Egresado 6° / Baja)</option>
+                        </select>
+                    </td>
+                    <td style="text-align:center;">
+                        <div style="display:flex; gap:3px; justify-content:center;">
+                            <select class="select-seccion-pase c2027-sel-grado" data-dni="${escapeHtml(c.dni)}" style="width:48px;">
+                                ${[1,2,3,4,5,6].map(g => `<option value="${g}" ${Number(c.targetGrado) === g ? 'selected' : ''}>${g}°</option>`).join('')}
+                            </select>
+                            <select class="select-seccion-pase c2027-sel-seccion" data-dni="${escapeHtml(c.dni)}" style="width:48px;">
+                                ${['A','B','C','D','E','F','G','H','I','J','K','L'].map(s => `<option value="${s}" ${c.targetSeccion === s ? 'selected' : ''}>${s}</option>`).join('')}
+                            </select>
+                        </div>
+                    </td>
+                </tr>
+            `;
+        }).join('') + (filtrados.length > limiteVista
+            ? `<tr><td colspan="9" style="text-align:center; padding:10px; background:#f8fafc; color:#475569; font-weight:600; font-size:0.75rem;">Mostrando los primeros ${limiteVista} de ${filtrados.length} alumnos (usa los filtros de Grado o Sección para ver un curso específico; todos los seleccionados serán procesados).</td></tr>`
+            : '');
+
+        // Bind events on rendered rows
+        tabla2027Body.querySelectorAll('.c2027-chk-row').forEach(chk => {
+            chk.addEventListener('change', (e) => {
+                const cand = listaCandidatos2027.find(x => x.dni === e.target.dataset.dni);
+                if (cand) cand.seleccionado = e.target.checked;
+            });
+        });
+        tabla2027Body.querySelectorAll('.c2027-sel-accion').forEach(sel => {
+            sel.addEventListener('change', (e) => {
+                const cand = listaCandidatos2027.find(x => x.dni === e.target.dataset.dni);
+                if (cand) {
+                    cand.accion2027 = e.target.value;
+                    actualizarKPIsCiclo2027();
+                }
+            });
+        });
+        tabla2027Body.querySelectorAll('.c2027-sel-grado').forEach(sel => {
+            sel.addEventListener('change', (e) => {
+                const cand = listaCandidatos2027.find(x => x.dni === e.target.dataset.dni);
+                if (cand) cand.targetGrado = Number(e.target.value);
+            });
+        });
+        tabla2027Body.querySelectorAll('.c2027-sel-seccion').forEach(sel => {
+            sel.addEventListener('change', (e) => {
+                const cand = listaCandidatos2027.find(x => x.dni === e.target.dataset.dni);
+                if (cand) cand.targetSeccion = String(e.target.value).toUpperCase();
+            });
+        });
+    }
+
+    if (btnCargarComp2027) btnCargarComp2027.addEventListener('click', cargarComparativaCiclo2027);
+    [filtroEstado2027, filtroGrado2027, filtroSeccion2027].forEach(el => {
+        if (el) el.addEventListener('change', renderTablaComparativa2027);
+    });
+    if (filtroTexto2027) filtroTexto2027.addEventListener('input', renderTablaComparativa2027);
+
+    if (checkTodos2027) {
+        checkTodos2027.addEventListener('change', (e) => {
+            const checked = e.target.checked;
+            const filtrados = obtenerCandidatosFiltrados2027();
+            filtrados.forEach(c => { c.seleccionado = checked; });
+            renderTablaComparativa2027();
+        });
+    }
+
+    document.getElementById('btn-c2027-incluir-no-inscriptos')?.addEventListener('click', () => {
+        let mod = 0;
+        listaCandidatos2027.forEach(c => {
+            if (c.categoria === 'NO_INSCRIPTO_2026') {
+                c.accion2027 = 'CARGAR_2027';
+                c.seleccionado = true;
+                mod++;
+            }
+        });
+        renderTablaComparativa2027();
+        actualizarKPIsCiclo2027();
+        M.toast({ html: `🟢 Se marcaron ${mod} alumnos no inscriptos de 2026 para ser incluidos en su grado 2027.`, classes: 'teal darken-2' });
+    });
+
+    document.getElementById('btn-c2027-excluir-no-inscriptos')?.addEventListener('click', () => {
+        let mod = 0;
+        listaCandidatos2027.forEach(c => {
+            if (c.categoria === 'NO_INSCRIPTO_2026') {
+                c.accion2027 = 'INACTIVO_2027';
+                mod++;
+            }
+        });
+        renderTablaComparativa2027();
+        actualizarKPIsCiclo2027();
+        M.toast({ html: `⚪ Se marcaron ${mod} alumnos no inscriptos para quedar inactivos en 2027 (solo se cargarán los inscriptos en portal).`, classes: 'blue-grey darken-2' });
+    });
+
+    // Función que empaqueta y guarda el Historial 2026 completo (1° a 5° grado) en public.historial_ciclos_lectivos
+    async function archivarHistorialCiclo2026EnSupabase(client, logFn) {
+        logFn('📦 Recopilando todas las hojas y notas del Ciclo Lectivo 2026 para alumnos de 1° a 5° grado...');
+
+        const { data: todasPlanillas, error: errP } = await client
+            .from('planillas')
+            .select('id, nombre, grado, seccion, cuatrimestre');
+        if (errP) throw new Error('Error leyendo planillas para historial: ' + errP.message);
+
+        const mapaPlanilla = new Map();
+        (todasPlanillas || []).forEach(p => {
+            const inf = parsePlanillaInfoSync(p.nombre);
+            const grado = p.grado || (inf.grado ? Number(inf.grado) : null);
+            const seccion = p.seccion || inf.seccion || null;
+            const cuatri = p.cuatrimestre || inf.esSegundo || 1;
+            if (grado && grado >= 1 && grado <= 5 && seccion) {
+                mapaPlanilla.set(Number(p.id), {
+                    id: Number(p.id),
+                    nombre: p.nombre,
+                    grado: Number(grado),
+                    seccion: String(seccion).toUpperCase(),
+                    cuatrimestre: Number(cuatri),
+                    esEspecial: inf.esEspecial
+                });
+            }
+        });
+
+        // Obtener padrón 2026 de 1° a 5° grado con su promedio anual y situación de promoción
+        const alumnos1a5 = [];
+        for (let from = 0; ; from += 1000) {
+            const { data, error } = await client
+                .from('alumnos_2do_cuatrimestre')
+                .select('dni, apellido, nombre, grado, seccion, activo, oculto, promedio_anual, promovido, areas_pendientes')
+                .gte('grado', 1)
+                .lte('grado', 5)
+                .order('dni', { ascending: true })
+                .range(from, from + 999);
+            if (error) throw error;
+            if (data && data.length > 0) alumnos1a5.push(...data);
+            if (!data || data.length < 1000) break;
+        }
+
+        const idsPlanillas1a5 = Array.from(mapaPlanilla.keys());
+        logFn(`📚 Leyendo calificaciones detalladas de ${alumnos1a5.length} alumnos en ${idsPlanillas1a5.length} planillas de 1° a 5°...`);
+
+        // Leer todas las calificaciones de las planillas de 1° a 5° en bloques
+        const califsPorDni = new Map();
+        const CHUNK_PL = 40;
+        for (let i = 0; i < idsPlanillas1a5.length; i += CHUNK_PL) {
+            const sliceIds = idsPlanillas1a5.slice(i, i + CHUNK_PL);
+            for (let from = 0; ; from += 1000) {
+                const { data: rowsCal, error: errC } = await client
+                    .from('calificaciones')
+                    .select('planilla_id, alumno_dni, nombre_hoja, valores')
+                    .in('planilla_id', sliceIds)
+                    .range(from, from + 999);
+                if (errC) throw errC;
+                for (const r of (rowsCal || [])) {
+                    const d = String(r.alumno_dni || '').trim();
+                    if (!d) continue;
+                    const pInfo = mapaPlanilla.get(Number(r.planilla_id));
+                    if (!pInfo) continue;
+                    if (!califsPorDni.has(d)) {
+                        califsPorDni.set(d, { c1: {}, c2: {}, datos: {} });
+                    }
+                    const entry = califsPorDni.get(d);
+                    const vals = (r.valores && typeof r.valores === 'object') ? r.valores : {};
+                    if (String(r.nombre_hoja).toUpperCase() === 'DATOS') {
+                        entry.datos = Object.assign({}, entry.datos, vals);
+                    } else if (!pInfo.esEspecial) {
+                        const targetObj = pInfo.cuatrimestre === 2 ? entry.c2 : entry.c1;
+                        targetObj[r.nombre_hoja] = vals;
+                    } else {
+                        // Si es planilla de área especial, guardarla bajo su clave descriptiva si no estaba
+                        const targetObj = pInfo.cuatrimestre === 2 ? entry.c2 : entry.c1;
+                        targetObj[`${r.nombre_hoja} (${pInfo.nombre})`] = vals;
+                    }
+                }
+                if (!rowsCal || rowsCal.length < 1000) break;
+            }
+        }
+
+        const ahoraIso = new Date().toISOString();
+        const registrosHistorial = alumnos1a5
+            .filter(a => a.activo !== false && a.oculto !== true)
+            .map(a => {
+                const dni = String(a.dni || '').trim();
+                const paquete = califsPorDni.get(dni) || { c1: {}, c2: {}, datos: {} };
+                const sitFinal = a.promovido
+                    ? `PROMOVIDO A ${Number(a.grado) + 1}° GRADO`
+                    : `PENDIENTE / ADEUDA: ${(a.areas_pendientes || []).join(', ') || 'ÁREAS'}`;
+                return {
+                    alumno_dni: dni,
+                    ciclo_lectivo: 2026,
+                    apellido: String(a.apellido || '').trim(),
+                    nombre: String(a.nombre || '').trim(),
+                    sexo: String(paquete.datos['SEXO'] || '').trim(),
+                    grado: Number(a.grado),
+                    seccion: String(a.seccion || 'A').trim().toUpperCase(),
+                    promedio_anual: a.promedio_anual != null ? Number(a.promedio_anual) : null,
+                    promovido: Boolean(a.promovido),
+                    situacion_final: sitFinal,
+                    areas_pendientes: Array.isArray(a.areas_pendientes) ? a.areas_pendientes : [],
+                    hojas_1er_cuatrimestre: paquete.c1,
+                    hojas_2do_cuatrimestre: paquete.c2,
+                    datos_personales: paquete.datos,
+                    updated_at: ahoraIso
+                };
+            });
+
+        let guardados = 0;
+        for (let i = 0; i < registrosHistorial.length; i += 200) {
+            const lote = registrosHistorial.slice(i, i + 200);
+            const { error: errUpsertH } = await client
+                .from('historial_ciclos_lectivos')
+                .upsert(lote, { onConflict: 'alumno_dni,ciclo_lectivo' });
+            if (errUpsertH) throw new Error('Error guardando historial_ciclos_lectivos: ' + errUpsertH.message);
+            guardados += lote.length;
+        }
+
+        logFn(`✔ Historial Académico 2026 guardado exitosamente para ${guardados} alumnos de 1° a 5° grado (1º y 2º Cuatrimestre completos).`);
+        return guardados;
+    }
+
+    // Botón: Solo Guardar Historial 2026 Ahora
+    document.getElementById('btn-solo-archivar-2026')?.addEventListener('click', async () => {
+        if (ciclo2027EnCurso) return;
+        if (!window.confirm('¿Deseas guardar/actualizar ahora mismo el Historial Académico 2026 de todos los alumnos de 1° a 5° grado?\n\nEsta acción es 100% segura y NO borra ni modifica las planillas actuales.')) return;
+
+        const btn = document.getElementById('btn-solo-archivar-2026');
+        ciclo2027EnCurso = true;
+        if (btn) btn.disabled = true;
+        if (consola2027Content) consola2027Content.textContent = '';
+
+        try {
+            const total = await archivarHistorialCiclo2026EnSupabase(window.supabaseClient, logConsola2027);
+            M.toast({ html: `✅ Historial 2026 archivado para ${total} alumnos.`, classes: 'green darken-2' });
+        } catch (err) {
+            logConsola2027(`❌ Error: ${err.message}`);
+            M.toast({ html: '❌ Error archivando historial: ' + err.message, classes: 'red darken-3' });
+        } finally {
+            ciclo2027EnCurso = false;
+            if (btn) btn.disabled = false;
+        }
+    });
+
+    // Botón: Simular Ciclo 2027 (Dry-Run)
+    document.getElementById('btn-simular-ciclo-2027')?.addEventListener('click', async () => {
+        if (listaCandidatos2027.length === 0) {
+            await cargarComparativaCiclo2027();
+        }
+        const seleccionados = listaCandidatos2027.filter(c => c.seleccionado);
+        if (seleccionados.length === 0) {
+            M.toast({ html: '⚠️ No hay alumnos seleccionados en la tabla.', classes: 'orange darken-3' });
+            return;
+        }
+
+        if (consola2027Content) consola2027Content.textContent = '';
+        logConsola2027('🧪 INICIANDO SIMULACIÓN DE APERTURA DEL CICLO LECTIVO 2027 (MODO VISTA PREVIA - SIN CAMBIOS EN BD)');
+
+        const aCargar = seleccionados.filter(c => c.accion2027 === 'CARGAR_2027');
+        const aInactivar = seleccionados.filter(c => c.accion2027 === 'INACTIVO_2027');
+        const aBorrar6to = seleccionados.filter(c => c.accion2027 === 'BORRAR_EGRESADO_6TO');
+
+        logConsola2027(`• Alumnos que se cargarán activos en su Grado 2027: ${aCargar.length}`);
+        logConsola2027(`• Alumnos 2026 no inscriptos que quedarán inactivos: ${aInactivar.length}`);
+        logConsola2027(`• Alumnos egresados de 6° Grado 2026 que se borrarán (incluyendo sus notas y auditoría): ${aBorrar6to.length}`);
+
+        const porCurso = {};
+        aCargar.forEach(c => {
+            const key = `${c.targetGrado}° "${c.targetSeccion}"`;
+            if (!porCurso[key]) porCurso[key] = [];
+            porCurso[key].push(c);
+        });
+
+        Object.keys(porCurso).sort().forEach(curso => {
+            const nomina = porCurso[curso].slice().sort(compararAlumnosParaNuevoOrden);
+            logConsola2027(`\n📚 NÓMINA 2027 -> ${curso} (${nomina.length} alumnos - Varones A-Z primero, Mujeres A-Z después):`);
+            nomina.forEach((al, idx) => {
+                const tagSexo = obtenerPesoSexoPase(al.sexo) === 1 ? '[V]' : '[M]';
+                const tagOrigen = al.tieneFichaPortal ? '✔ Ficha Portal 2027' : '⚠ Sin ficha portal (Padrón 2026)';
+                logConsola2027(`   ${idx + 1}. ${tagSexo} ${al.apellido}, ${al.nombre} (DNI: ${al.dni}) — ${tagOrigen}`);
+            });
+        });
+
+        logConsola2027('\n✔ Simulación finalizada. Ningún dato fue modificado en Supabase.');
+        if (consola2027Resumen) consola2027Resumen.textContent = `${aCargar.length} a matricular | ${aBorrar6to.length} egresados a borrar`;
+        M.toast({ html: '🧪 Simulación 2027 generada en la consola inferior.', classes: 'blue-grey darken-3' });
+    });
+
+    // Botón: Aplicar Apertura Ciclo Lectivo 2027 Definitiva
+    document.getElementById('btn-ejecutar-ciclo-2027')?.addEventListener('click', async () => {
+        if (ciclo2027EnCurso) return;
+        if (listaCandidatos2027.length === 0) {
+            M.toast({ html: 'Primero presiona "Consultar Portales 2027 y Padrón 2026".', classes: 'orange darken-3' });
+            return;
+        }
+
+        const seleccionados = listaCandidatos2027.filter(c => c.seleccionado);
+        const aCargar = seleccionados.filter(c => c.accion2027 === 'CARGAR_2027');
+        const aInactivar = seleccionados.filter(c => c.accion2027 === 'INACTIVO_2027');
+        const aBorrar6to = seleccionados.filter(c => c.accion2027 === 'BORRAR_EGRESADO_6TO');
+
+        const chkArchivar = document.getElementById('c2027-chk-archivar-2026')?.checked !== false;
+        const chkPurgar6to = document.getElementById('c2027-chk-purgar-6to')?.checked !== false;
+        const chkLimpiarNotas = document.getElementById('c2027-chk-limpiar-notas')?.checked !== false;
+
+        const msgConfirm = `¿CONFIRMAS LA APERTURA DEL CICLO LECTIVO 2027 EN SUPABASE?\n\n` +
+            `1. Archivar Historial 2026 (1° a 5° completo en JSON): ${chkArchivar ? 'SÍ' : 'NO'}\n` +
+            `2. Borrar Egresados de 6° Grado 2026 y su Auditoría (${aBorrar6to.length} alumnos): ${chkPurgar6to ? 'SÍ' : 'NO'}\n` +
+            `3. Limpiar notas 2026 de las planillas para iniciar 2027 en blanco: ${chkLimpiarNotas ? 'SÍ' : 'NO'}\n` +
+            `4. Cargar y ordenar inscriptos 2027 con ficha completa de DATOS (Progenitores y Auxiliares): ${aCargar.length} alumnos\n` +
+            `5. Marcar inactivos a no inscriptos: ${aInactivar.length} alumnos\n\n` +
+            `Nota: Las planillas de Google Sheets no se tocarán (operación 100% en Supabase).`;
+
+        if (!window.confirm(msgConfirm)) return;
+
+        ciclo2027EnCurso = true;
+        const btnEjec = document.getElementById('btn-ejecutar-ciclo-2027');
+        const btnSim = document.getElementById('btn-simular-ciclo-2027');
+        if (btnEjec) {
+            btnEjec.disabled = true;
+            btnEjec.innerHTML = '<i class="material-icons left">loop</i>PROCESANDO CICLO 2027...';
+        }
+        if (btnSim) btnSim.disabled = true;
+        if (consola2027Content) consola2027Content.textContent = '';
+
+        try {
+            const client = window.supabaseClient;
+            if (!client) throw new Error('Cliente Supabase no disponible.');
+
+            // PASO 1: Archivar Historial 2026 de 1° a 5° grado
+            if (chkArchivar) {
+                await archivarHistorialCiclo2026EnSupabase(client, logConsola2027);
+            }
+
+            // PASO 2: Borrar egresados de 6° grado 2026 (en base principal y en base de auditoría) + purgar cualquier historial de quienes terminaron 6°
+            if (chkPurgar6to && aBorrar6to.length > 0) {
+                const dnisBorrar = aBorrar6to.map(c => c.dni).filter(Boolean);
+                logConsola2027(`🗑️ Eliminando ${dnisBorrar.length} alumnos egresados de 6° Grado 2026 para liberar almacenamiento...`);
+
+                for (let i = 0; i < dnisBorrar.length; i += 100) {
+                    const chunkDnis = dnisBorrar.slice(i, i + 100);
+                    // Borrar en historial_ciclos_lectivos si existiera algún registro viejo de esos DNI
+                    await client.from('historial_ciclos_lectivos').delete().in('alumno_dni', chunkDnis);
+                    // Borrar en alumnos (ON DELETE CASCADE borra automáticamente sus filas en alumno_planillas y calificaciones)
+                    const { error: errDelAl } = await client.from('alumnos').delete().in('dni', chunkDnis);
+                    if (errDelAl) console.warn('[Ciclo2027] Aviso borrando alumnos 6to:', errDelAl.message);
+
+                    // Borrar en la base dedicada de Auditoría (iqnmysppdoytbxipvfhr)
+                    try {
+                        const auditClient = typeof getAuditSupabaseClient === 'function' ? getAuditSupabaseClient() : null;
+                        if (auditClient) {
+                            await auditClient.from('auditoria').delete().in('dni_alumno', chunkDnis);
+                        }
+                    } catch (eAudDel) {
+                        console.warn('[Ciclo2027] Aviso borrando auditoría de 6to:', eAudDel);
+                    }
+                }
+                logConsola2027(`✔ ${dnisBorrar.length} egresados de 6° Grado 2026 eliminados de alumnos, planillas, calificaciones y auditoría.`);
+            }
+
+            // PASO 3: Limpiar calificaciones de materias 2026 (conservando solo la hoja DATOS que se actualizará a continuación)
+            if (chkLimpiarNotas) {
+                logConsola2027('🧹 Limpiando calificaciones de materias del ciclo 2026 para iniciar las planillas 2027 en blanco...');
+                const { error: errCleanCal } = await client
+                    .from('calificaciones')
+                    .delete()
+                    .neq('nombre_hoja', 'DATOS');
+                if (errCleanCal) throw new Error('Error limpiando calificaciones 2026: ' + errCleanCal.message);
+                logConsola2027('✔ Hojas de calificaciones y boletines 2026 limpiadas.');
+            }
+
+            // PASO 4: Obtener catálogo de todas las planillas en Supabase
+            const { data: todasPlanillas, error: errPl } = await client
+                .from('planillas')
+                .select('id, nombre, grado, seccion, cuatrimestre');
+            if (errPl || !todasPlanillas) throw new Error('Error leyendo planillas: ' + errPl?.message);
+
+            const resolverPlanillasCurso2027 = (grado, seccion) => {
+                const sufijos = { '1': '1RO', '2': '2DO', '3': '3RO', '4': '4TO', '5': '5TO', '6': '6TO' };
+                const suf = sufijos[String(grado)] || (grado + '°');
+                const reg = new RegExp('\\b(' + grado + '(?:RO|DO|TO|ER|MO|°)?|' + suf + ')\\s+' + seccion + '\\b', 'i');
+                return todasPlanillas.filter(p => {
+                    if (Number(p.grado) === Number(grado) && String(p.seccion || '').toUpperCase() === String(seccion).toUpperCase()) {
+                        return true;
+                    }
+                    return reg.test(p.nombre);
+                });
+            };
+
+            // PASO 5: Desactivar matrículas previas en alumno_planillas de los alumnos que van a cambiar de grado o quedar inactivos
+            const dnisReasignar = [...aCargar.map(c => c.dni), ...aInactivar.map(c => c.dni)].filter(Boolean);
+            for (let i = 0; i < dnisReasignar.length; i += 150) {
+                const chunk = dnisReasignar.slice(i, i + 150);
+                await client.from('alumno_planillas').update({ activo: false }).in('alumno_dni', chunk);
+            }
+
+            if (aInactivar.length > 0) {
+                const dnisInact = aInactivar.map(c => c.dni);
+                for (let i = 0; i < dnisInact.length; i += 150) {
+                    const chunk = dnisInact.slice(i, i + 150);
+                    await client.from('alumnos').update({ activo: false }).in('dni', chunk);
+                }
+                logConsola2027(`⚪ ${aInactivar.length} alumnos no inscriptos marcados como inactivos.`);
+            }
+
+            // PASO 6: Upsert de alumnos inscriptos 2027, asignación a su Grado/Sección 2027, carga de ficha DATOS y ordenamiento reglamentario
+            const ahoraIso = new Date().toISOString();
+            const lotesAlumnosUpsert = aCargar.map(c => ({
+                dni: c.dni,
+                apellido: String(c.apellido || '').trim(),
+                nombre: String(c.nombre || '').trim(),
+                sexo: String(c.sexo || '').trim().toUpperCase() || null,
+                fecha_nacimiento: String(c.fechaNacimiento || '').trim() || null,
+                activo: true,
+                oculto: false,
+                updated_at: ahoraIso
+            }));
+
+            for (let i = 0; i < lotesAlumnosUpsert.length; i += 200) {
+                const chunk = lotesAlumnosUpsert.slice(i, i + 200);
+                const { error: errUpAl } = await client.from('alumnos').upsert(chunk, { onConflict: 'dni' });
+                if (errUpAl) throw new Error('Error actualizando tabla alumnos: ' + errUpAl.message);
+            }
+
+            // Agrupar aCargar por curso destino (grado|seccion) para ordenar Varones A-Z y Mujeres A-Z
+            const porCursoDestino = new Map();
+            aCargar.forEach(c => {
+                const key = `${c.targetGrado}|${c.targetSeccion}`;
+                if (!porCursoDestino.has(key)) porCursoDestino.set(key, []);
+                porCursoDestino.get(key).push(c);
+            });
+
+            const matriculasUpsert = [];
+            const datosCalifUpsert = [];
+
+            for (const [cursoKey, listaCurso] of porCursoDestino.entries()) {
+                const [gStr, secStr] = cursoKey.split('|');
+                const gNum = Number(gStr);
+                listaCurso.sort(compararAlumnosParaNuevoOrden);
+
+                const planillasCurso = resolverPlanillasCurso2027(gNum, secStr);
+                const planillasRegularesCurso = planillasCurso.filter(p => !/\bESP\b|ESPECIAL/i.test(p.nombre));
+
+                listaCurso.forEach((cand, idx) => {
+                    const ordenReglamentario = idx + 1;
+                    // Matricular en todas las planillas del grado y sección (1º y 2º cuatrimestre y especiales)
+                    planillasCurso.forEach(pl => {
+                        matriculasUpsert.push({
+                            planilla_id: pl.id,
+                            alumno_dni: cand.dni,
+                            numero_orden: ordenReglamentario,
+                            activo: true,
+                            oculto: false
+                        });
+                    });
+
+                    // Si tiene ficha de inscripción del portal (studentData), guardar todos los datos personales, progenitores y auxiliares en la hoja DATOS
+                    if (cand.studentData) {
+                        const valoresDatos = mapearFichaInscriptoADatosHoja(
+                            cand.studentData,
+                            cand.dni,
+                            cand.apellido,
+                            cand.nombre,
+                            cand.sexo,
+                            cand.fechaNacimiento,
+                            gNum,
+                            secStr
+                        );
+                        valoresDatos['Nro.'] = String(ordenReglamentario);
+                        valoresDatos['NRO.'] = String(ordenReglamentario);
+
+                        planillasRegularesCurso.forEach(plReg => {
+                            datosCalifUpsert.push({
+                                planilla_id: plReg.id,
+                                alumno_dni: cand.dni,
+                                nombre_hoja: 'DATOS',
+                                valores: valoresDatos,
+                                updated_by: 'inscripcion_portal_2027',
+                                updated_at: ahoraIso
+                            });
+                        });
+                    }
+                });
+
+                logConsola2027(`✔ Curso 2027 ${gNum}° "${secStr}": ${listaCurso.length} alumnos matriculados y ordenados (#1 a #${listaCurso.length}).`);
+            }
+
+            for (let i = 0; i < matriculasUpsert.length; i += 250) {
+                const chunk = matriculasUpsert.slice(i, i + 250);
+                const { error: errMat } = await client
+                    .from('alumno_planillas')
+                    .upsert(chunk, { onConflict: 'planilla_id,alumno_dni' });
+                if (errMat) throw new Error('Error guardando matrículas 2027: ' + errMat.message);
+            }
+
+            for (let i = 0; i < datosCalifUpsert.length; i += 200) {
+                const chunk = datosCalifUpsert.slice(i, i + 200);
+                const { error: errDat } = await client
+                    .from('calificaciones')
+                    .upsert(chunk, { onConflict: 'planilla_id,alumno_dni,nombre_hoja' });
+                if (errDat) throw new Error('Error guardando fichas DATOS 2027: ' + errDat.message);
+            }
+
+            // Limpiar cachés locales
+            try {
+                window._padronAlumnosAdminCache = null;
+                todasPlanillas.forEach(limpiarCacheLocalPlanilla);
+            } catch (_) {}
+
+            logConsola2027(`\n🎉 ¡APERTURA DEL CICLO LECTIVO 2027 COMPLETADA CON ÉXITO!`);
+            if (consola2027Resumen) consola2027Resumen.textContent = `Completado: ${aCargar.length} alumnos activos en 2027`;
+            M.toast({
+                html: `🎉 Ciclo Lectivo 2027 aplicado: ${aCargar.length} alumnos cargados con sus fichas completas.`,
+                classes: 'green darken-2',
+                displayLength: 6000
+            });
+
+            await recargarPlanillaAbiertaEnPantallaSiCorresponde();
+        } catch (err) {
+            console.error('[Ciclo2027] Error aplicando ciclo 2027:', err);
+            logConsola2027(`❌ Error crítico: ${err.message}`);
+            M.toast({ html: '❌ Error: ' + err.message, classes: 'red darken-3' });
+        } finally {
+            ciclo2027EnCurso = false;
+            if (btnEjec) {
+                btnEjec.disabled = false;
+                btnEjec.innerHTML = '<i class="material-icons left">rocket_launch</i>APLICAR APERTURA CICLO LECTIVO 2027';
+            }
+            if (btnSim) btnSim.disabled = false;
+        }
+    });
+
     instance.open();
 }
 
@@ -1762,7 +2868,9 @@ async function sincronizarCursoIndividualDesdeSheets(planilla, client) {
         const dni = String(st.dni || '').trim();
         if (!dni) continue;
 
-        const datosPersonales = (st.datosHojas && st.datosHojas['DATOS']) ? st.datosHojas['DATOS'] : {};
+        const tieneHojaDatos = Boolean(st.datosHojas && st.datosHojas['DATOS']);
+        const hojaRef = (st.datosHojas && (st.datosHojas['DATOS'] || st.datosHojas['NOTAS_ÁREAS_ESPECIALES'] || Object.values(st.datosHojas)[0])) || {};
+        const datosPersonales = tieneHojaDatos ? st.datosHojas['DATOS'] : hojaRef;
         let apellido = String(datosPersonales['APELLIDO'] || '').trim();
         let nombre = String(datosPersonales['NOMBRE'] || '').trim();
 
@@ -1775,13 +2883,15 @@ async function sincronizarCursoIndividualDesdeSheets(planilla, client) {
         const sexo = String(datosPersonales['SEXO'] || '').trim();
         const fechaNac = String(datosPersonales['FECHA NACIMIENTO'] || datosPersonales['FECHA DE NACIMIENTO'] || datosPersonales['FECHA DE NAC'] || '').trim();
 
-        const ocultoVal = String(datosPersonales['OCULTO'] || '').toUpperCase().trim();
-        const estaOculto = (ocultoVal === 'SI' || ocultoVal === 'SÍ' || ocultoVal === 'TRUE');
+        const ocultoVal = String(datosPersonales['OCULTO'] ?? hojaRef['OCULTO'] ?? '').toUpperCase().trim();
+        let estaOculto = (ocultoVal === 'SI' || ocultoVal === 'SÍ' || ocultoVal === 'TRUE');
 
-        const activoVal = String(datosPersonales['ACTIVOS'] || datosPersonales['ESTADO'] || '').toUpperCase().trim();
-        const estaActivo = (activoVal === '' || activoVal === 'TRUE' || activoVal === 'VERDADERO' || activoVal === 'SI' || activoVal === 'SÍ' || activoVal === '1');
+        const activoVal = String(datosPersonales['ACTIVOS'] ?? datosPersonales['ESTADO'] ?? hojaRef['ACTIVOS'] ?? hojaRef['ESTADO'] ?? '').toUpperCase().trim();
+        const nroEnHoja = String(hojaRef['Nro.'] ?? hojaRef['NRO.'] ?? hojaRef['NRO'] ?? '').trim();
+        const inactivoPorNroVacioEspecial = !tieneHojaDatos && nroEnHoja === '' && (activoVal === '' || activoVal === 'FALSE' || activoVal === 'FALSO' || activoVal === 'NO' || activoVal === '0');
+        const estaActivo = !inactivoPorNroVacioEspecial && (activoVal === '' || activoVal === 'TRUE' || activoVal === 'VERDADERO' || activoVal === 'SI' || activoVal === 'SÍ' || activoVal === '1');
+        if (!estaActivo) estaOculto = true;
 
-        const tieneHojaDatos = Boolean(st.datosHojas && st.datosHojas['DATOS']);
         const alumnoPayload = tieneHojaDatos
             ? {
                 dni,
@@ -1797,8 +2907,6 @@ async function sincronizarCursoIndividualDesdeSheets(planilla, client) {
                 dni,
                 apellido: apellido || '',
                 nombre: nombre || '',
-                activo: estaActivo,
-                oculto: estaOculto,
                 updated_at: ahoraIso
             };
         alumnosMap.set(dni, alumnoPayload);
@@ -1806,7 +2914,7 @@ async function sincronizarCursoIndividualDesdeSheets(planilla, client) {
         matriculasMap.set(`${planilla.id}|${dni}`, {
             planilla_id: planilla.id,
             alumno_dni: dni,
-            numero_orden: orden++,
+            numero_orden: estaActivo ? (orden++) : 999,
             activo: estaActivo,
             oculto: estaOculto
         });

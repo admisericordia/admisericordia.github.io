@@ -15558,7 +15558,8 @@ let _estadoHistorialAlumnoModal = {
     planillaIdContexto: null,
     alumnoDb: null,
     calificacionesActuales: [],
-    logsAuditoria: []
+    logsAuditoria: [],
+    ciclosLectivosArchivados: []
 };
 
 function formatearEtiquetaHojaHistorial(nombreHoja) {
@@ -15650,11 +15651,12 @@ window.recargarHistorialAlumnoActual = async function() {
     try {
         const incluirTodasPlanillas = document.getElementById('chk-historial-todas-planillas')?.checked !== false;
 
-        // 1. Consultar datos actuales del alumno en 'alumnos' y todas sus 'calificaciones' actuales en Supabase
-        const [resAlumno, resCalifs, resAuditoria] = await Promise.all([
+        // 1. Consultar datos actuales del alumno en 'alumnos', todas sus 'calificaciones' actuales, auditoría y trayectoria archivada (historial_ciclos_lectivos)
+        const [resAlumno, resCalifs, resAuditoria, resCiclosArchivados] = await Promise.all([
             supabaseClient.from('alumnos').select('*').eq('dni', dni).maybeSingle(),
             supabaseClient.from('calificaciones').select('id, planilla_id, alumno_dni, nombre_hoja, valores, updated_by, updated_at, planillas(id, nombre, spreadsheet_id)').eq('alumno_dni', dni).order('updated_at', { ascending: false }),
-            getAuditSupabaseClient().from('auditoria').select('*').ilike('dni_alumno', `${dni}%`).order('fecha_hora', { ascending: false }).limit(300)
+            getAuditSupabaseClient().from('auditoria').select('*').ilike('dni_alumno', `${dni}%`).order('fecha_hora', { ascending: false }).limit(300),
+            supabaseClient.from('historial_ciclos_lectivos').select('*').eq('alumno_dni', dni).order('ciclo_lectivo', { ascending: false })
         ]);
 
         const alDb = resAlumno.data || null;
@@ -15666,6 +15668,7 @@ window.recargarHistorialAlumnoActual = async function() {
         _estadoHistorialAlumnoModal.nombreCompleto = nombreCompleto || `DNI ${dni}`;
         _estadoHistorialAlumnoModal.alumnoDb = alDb;
         _estadoHistorialAlumnoModal.calificacionesActuales = Array.isArray(resCalifs.data) ? resCalifs.data : [];
+        _estadoHistorialAlumnoModal.ciclosLectivosArchivados = Array.isArray(resCiclosArchivados.data) ? resCiclosArchivados.data : [];
 
         let logs = Array.isArray(resAuditoria.data) ? resAuditoria.data : [];
         if (!incluirTodasPlanillas && _estadoHistorialAlumnoModal.nombrePlanillaContexto) {
@@ -15852,6 +15855,90 @@ function obtenerValorActualCampoAlumno(hoja, campo, nombrePlanillaLog) {
     return '';
 }
 
+function renderizarCiclosLectivosArchivadosAlumno(filtroHoja) {
+    const contCiclos = document.getElementById('contenedor-historial-ciclos-previos-alumno');
+    if (!contCiclos) return;
+
+    const ciclos = _estadoHistorialAlumnoModal.ciclosLectivosArchivados || [];
+    if (!Array.isArray(ciclos) || ciclos.length === 0) {
+        contCiclos.style.display = 'none';
+        contCiclos.innerHTML = '';
+        return;
+    }
+
+    contCiclos.style.display = 'block';
+    const filtroNorm = String(filtroHoja || '').toUpperCase().trim();
+
+    const cardsAnios = ciclos.map((reg, idx) => {
+        const anio = reg.ciclo_lectivo || 2026;
+        const cursoTxt = `${reg.grado}° "${reg.seccion}"`;
+        const promTxt = reg.promedio_anual != null ? Number(reg.promedio_anual).toFixed(2) : '-';
+        const sitBadge = reg.promovido
+            ? `<span style="background:#dcfce7; color:#166534; border:1px solid #86efac; padding:2px 8px; border-radius:999px; font-size:0.72rem; font-weight:700;">✔ ${escaparHtmlBuscador(reg.situacion_final || 'PROMOVIDO')}</span>`
+            : `<span style="background:#fef3c7; color:#92400e; border:1px solid #fde68a; padding:2px 8px; border-radius:999px; font-size:0.72rem; font-weight:700;">⚠ ${escaparHtmlBuscador(reg.situacion_final || 'ADEUDA ÁREAS')}</span>`;
+
+        const c1 = (reg.hojas_1er_cuatrimestre && typeof reg.hojas_1er_cuatrimestre === 'object') ? reg.hojas_1er_cuatrimestre : {};
+        const c2 = (reg.hojas_2do_cuatrimestre && typeof reg.hojas_2do_cuatrimestre === 'object') ? reg.hojas_2do_cuatrimestre : {};
+
+        const renderCuatrimestreHojas = (objHojas, tituloCuatri) => {
+            const entradas = Object.entries(objHojas).filter(([hNom]) => {
+                if (!filtroNorm || filtroNorm === 'DATOS') return true;
+                return String(hNom).toUpperCase().includes(filtroNorm);
+            });
+            if (entradas.length === 0) {
+                return `<div style="font-size:0.75rem; color:#64748b; padding:4px 0;">Sin notas en ${escaparHtmlBuscador(tituloCuatri)} para el filtro actual.</div>`;
+            }
+            return entradas.map(([hNom, vals]) => {
+                const pares = Object.entries(vals || {})
+                    .filter(([k, v]) => k !== '_rowIndex' && String(v ?? '').trim() !== '')
+                    .map(([k, v]) => `<span style="background:#fff; border:1px solid #cbd5e1; border-radius:4px; padding:1px 6px; font-size:0.74rem;"><b>${escaparHtmlBuscador(k)}:</b> <code style="color:#0f766e; font-weight:700;">${escaparHtmlBuscador(v)}</code></span>`)
+                    .join(' ');
+                return `
+                    <div style="margin-bottom:6px; padding:6px 8px; background:#f8fafc; border-left:3px solid #0d9488; border-radius:4px;">
+                        <div style="font-size:0.76rem; font-weight:700; color:#0f766e; margin-bottom:3px;">${escaparHtmlBuscador(formatearEtiquetaHojaHistorial(hNom))}</div>
+                        <div style="display:flex; flex-wrap:wrap; gap:4px;">${pares || '<span style="font-size:0.72rem; color:#94a3b8;">Sin calificaciones cargadas</span>'}</div>
+                    </div>
+                `;
+            }).join('');
+        };
+
+        const idDetalleCiclo = `detalle-ciclo-archivado-${anio}-${idx}`;
+
+        return `
+            <div style="background:#f0fdfa; border:1px solid #99f6e4; border-radius:10px; padding:10px 14px; margin-bottom:8px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                        <span style="background:#0f766e; color:#fff; padding:3px 10px; border-radius:999px; font-size:0.78rem; font-weight:800; display:inline-flex; align-items:center; gap:4px;">
+                            <i class="material-icons tiny">school</i> Ciclo Lectivo ${escaparHtmlBuscador(anio)} — ${escaparHtmlBuscador(cursoTxt)}
+                        </span>
+                        <span style="background:#fff; border:1px solid #5eead4; color:#115e59; padding:2px 8px; border-radius:6px; font-size:0.76rem; font-weight:700;">
+                            Promedio Anual: <b>${escaparHtmlBuscador(promTxt)}</b>
+                        </span>
+                        ${sitBadge}
+                    </div>
+                    <button type="button" class="btn-small waves-effect waves-light teal darken-2" style="height:28px; line-height:28px; padding:0 12px; border-radius:6px; font-size:0.75rem; font-weight:700; text-transform:none;" onclick="const el=document.getElementById('${idDetalleCiclo}'); if(el){ el.style.display = el.style.display === 'none' ? 'block' : 'none'; }">
+                        <i class="material-icons left tiny" style="margin-right:4px;">visibility</i>Ver Todas las Hojas y Notas (${escaparHtmlBuscador(anio)})
+                    </button>
+                </div>
+                <div id="${idDetalleCiclo}" style="display:none; margin-top:10px; padding-top:8px; border-top:1px dashed #5eead4; max-height:260px; overflow-y:auto;">
+                    <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap:10px;">
+                        <div>
+                            <div style="font-size:0.76rem; font-weight:800; color:#115e59; text-transform:uppercase; margin-bottom:4px;">📅 1º Cuatrimestre (${escaparHtmlBuscador(anio)})</div>
+                            ${renderCuatrimestreHojas(c1, '1º Cuatrimestre')}
+                        </div>
+                        <div>
+                            <div style="font-size:0.76rem; font-weight:800; color:#115e59; text-transform:uppercase; margin-bottom:4px;">📅 2º Cuatrimestre (${escaparHtmlBuscador(anio)})</div>
+                            ${renderCuatrimestreHojas(c2, '2º Cuatrimestre')}
+                        </div>
+                    </div>
+                </div>
+            </div>
+        `;
+    }).join('');
+
+    contCiclos.innerHTML = cardsAnios;
+}
+
 window.filtrarTimelineHistorialAlumno = function() {
     const contTimeline = document.getElementById('contenedor-timeline-historial-alumno');
     const footerContador = document.getElementById('historial-alumno-contador-footer');
@@ -15861,6 +15948,7 @@ window.filtrarTimelineHistorialAlumno = function() {
     const filtroFecha = (document.getElementById('input-historial-alumno-fecha')?.value || '').trim();
 
     renderizarResumenEstadoActualAlumno(filtroHoja);
+    renderizarCiclosLectivosArchivadosAlumno(filtroHoja);
 
     const todosLogs = _estadoHistorialAlumnoModal.logsAuditoria || [];
     const logsFiltrados = todosLogs.filter(log => {
