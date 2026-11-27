@@ -1804,6 +1804,94 @@ function iniciarModuloMigracion(modoInicial) {
         return datos;
     }
 
+    async function obtenerPadronRegular2026Rapido(client) {
+        const { data: planillas, error: errP } = await client
+            .from('planillas')
+            .select('id, nombre, grado, seccion, cuatrimestre, activo');
+        if (errP) throw errP;
+
+        const mapaPlanillaReg = new Map();
+        (planillas || []).forEach(p => {
+            if (p.activo === false) return;
+            const inf = parsePlanillaInfoSync(p.nombre);
+            if (inf.esEspecial) return;
+            const grado = Number(p.grado || inf.grado || 0);
+            const seccion = String(p.seccion || inf.seccion || '').trim().toUpperCase();
+            const cuatri = Number(p.cuatrimestre || inf.esSegundo || 1);
+            if (grado >= 1 && grado <= 6 && /^[A-L]$/.test(seccion)) {
+                mapaPlanillaReg.set(Number(p.id), { id: Number(p.id), nombre: p.nombre, grado, seccion, cuatri });
+            }
+        });
+
+        const idsReg = Array.from(mapaPlanillaReg.keys());
+        const matriculas = [];
+        for (let from = 0; ; from += 1000) {
+            const { data, error } = await client
+                .from('alumno_planillas')
+                .select('planilla_id, alumno_dni, numero_orden, activo, oculto')
+                .in('planilla_id', idsReg)
+                .order('id', { ascending: false })
+                .range(from, from + 999);
+            if (error) throw error;
+            if (data && data.length > 0) matriculas.push(...data);
+            if (!data || data.length < 1000) break;
+        }
+
+        const alumnos = [];
+        for (let from = 0; ; from += 1000) {
+            const { data, error } = await client
+                .from('alumnos')
+                .select('dni, apellido, nombre, sexo, fecha_nacimiento, activo, oculto')
+                .order('dni', { ascending: true })
+                .range(from, from + 999);
+            if (error) throw error;
+            if (data && data.length > 0) alumnos.push(...data);
+            if (!data || data.length < 1000) break;
+        }
+
+        const mapaAl = new Map();
+        alumnos.forEach(a => {
+            const d = String(a.dni || '').trim();
+            if (d) mapaAl.set(d, a);
+        });
+
+        // Elegir la matrícula regular más relevante para cada alumno (priorizando activa, no oculta, y 2do cuatrimestre)
+        const mejorPorDni = new Map();
+        matriculas.forEach(m => {
+            const dni = String(m.alumno_dni || '').trim();
+            const pInfo = mapaPlanillaReg.get(Number(m.planilla_id));
+            if (!dni || !pInfo) return;
+            const al = mapaAl.get(dni) || {};
+            const activoReal = (m.activo !== false) && (al.activo !== false) && !m.oculto && !al.oculto;
+            const score = (activoReal ? 100 : 0) + (pInfo.cuatri === 2 ? 10 : 0);
+
+            const prev = mejorPorDni.get(dni);
+            if (!prev || score > prev._score) {
+                mejorPorDni.set(dni, {
+                    dni,
+                    apellido: String(al.apellido || '').trim(),
+                    nombre: String(al.nombre || '').trim(),
+                    sexo: String(al.sexo || '').trim().toUpperCase(),
+                    fecha_nacimiento: String(al.fecha_nacimiento || '').trim(),
+                    grado: pInfo.grado,
+                    seccion: pInfo.seccion,
+                    activo: activoReal,
+                    oculto: Boolean(m.oculto || al.oculto),
+                    promedio_anual: null,
+                    promovido: true,
+                    grado_inscripcion: Math.min(6, pInfo.grado + 1),
+                    areas_pendientes: [],
+                    _score: score
+                });
+            }
+        });
+
+        return {
+            rows2026: Array.from(mejorPorDni.values()),
+            rowsAlumnos: alumnos
+        };
+    }
+
     async function cargarComparativaCiclo2027() {
         if (!btnCargarComp2027) return;
         btnCargarComp2027.disabled = true;
@@ -1814,10 +1902,10 @@ function iniciarModuloMigracion(modoInicial) {
             const client = window.supabaseClient;
             if (!client) throw new Error('Cliente Supabase no disponible.');
 
-            // 1. Consultar Edge Function de inscriptos (1º y 2º ciclo) y padrón 2026 en paralelo
+            // 1. Consultar Edge Function de inscriptos (1º y 2º ciclo) y padrón 2026 directo de tablas indexadas en paralelo
             const edgeUrl = `${supabaseUrl}/functions/v1/fetch-student-registrations`;
 
-            const [respEdge, rows2026, rowsAlumnos] = await Promise.all([
+            const [respEdge, padronData] = await Promise.all([
                 fetch(edgeUrl, {
                     method: 'GET',
                     headers: {
@@ -1825,35 +1913,11 @@ function iniciarModuloMigracion(modoInicial) {
                         Authorization: `Bearer ${supabaseKey}`
                     }
                 }).then(r => r.json()),
-                (async () => {
-                    const all = [];
-                    for (let from = 0; ; from += 1000) {
-                        const { data, error } = await client
-                            .from('alumnos_2do_cuatrimestre')
-                            .select('dni, apellido, nombre, grado, seccion, activo, oculto, promedio_anual, promovido, grado_inscripcion, cantidad_areas_pendientes, areas_pendientes')
-                            .order('dni', { ascending: true })
-                            .range(from, from + 999);
-                        if (error) throw error;
-                        if (data && data.length > 0) all.push(...data);
-                        if (!data || data.length < 1000) break;
-                    }
-                    return all;
-                })(),
-                (async () => {
-                    const all = [];
-                    for (let from = 0; ; from += 1000) {
-                        const { data, error } = await client
-                            .from('alumnos')
-                            .select('dni, apellido, nombre, sexo, fecha_nacimiento, activo, oculto')
-                            .order('dni', { ascending: true })
-                            .range(from, from + 999);
-                        if (error) throw error;
-                        if (data && data.length > 0) all.push(...data);
-                        if (!data || data.length < 1000) break;
-                    }
-                    return all;
-                })()
+                obtenerPadronRegular2026Rapido(client)
             ]);
+
+            const rows2026 = padronData.rows2026;
+            const rowsAlumnos = padronData.rowsAlumnos;
 
             if (!respEdge || !respEdge.ok) {
                 throw new Error((respEdge && respEdge.error) || 'No se pudieron obtener los inscriptos de los portales.');
@@ -2271,27 +2335,16 @@ function iniciarModuloMigracion(modoInicial) {
             }
         });
 
-        // Obtener padrón 2026 de 1° a 5° grado con su promedio anual y situación de promoción
-        const alumnos1a5 = [];
-        for (let from = 0; ; from += 1000) {
-            const { data, error } = await client
-                .from('alumnos_2do_cuatrimestre')
-                .select('dni, apellido, nombre, grado, seccion, activo, oculto, promedio_anual, promovido, areas_pendientes')
-                .gte('grado', 1)
-                .lte('grado', 5)
-                .order('dni', { ascending: true })
-                .range(from, from + 999);
-            if (error) throw error;
-            if (data && data.length > 0) alumnos1a5.push(...data);
-            if (!data || data.length < 1000) break;
-        }
+        // Obtener padrón 2026 de 1° a 5° grado directamente desde las tablas indexadas (evita statement timeout en la vista alumnos_2do_cuatrimestre)
+        const padronRapido = await obtenerPadronRegular2026Rapido(client);
+        const alumnos1a5 = (padronRapido.rows2026 || []).filter(a => a.grado >= 1 && a.grado <= 5);
 
         const idsPlanillas1a5 = Array.from(mapaPlanilla.keys());
         logFn(`📚 Leyendo calificaciones detalladas de ${alumnos1a5.length} alumnos en ${idsPlanillas1a5.length} planillas de 1° a 5°...`);
 
-        // Leer todas las calificaciones de las planillas de 1° a 5° en bloques
+        // Leer todas las calificaciones de las planillas de 1° a 5° en bloques pequeños para evitar statement timeout
         const califsPorDni = new Map();
-        const CHUNK_PL = 40;
+        const CHUNK_PL = 20;
         for (let i = 0; i < idsPlanillas1a5.length; i += CHUNK_PL) {
             const sliceIds = idsPlanillas1a5.slice(i, i + CHUNK_PL);
             for (let from = 0; ; from += 1000) {
@@ -2317,7 +2370,6 @@ function iniciarModuloMigracion(modoInicial) {
                         const targetObj = pInfo.cuatrimestre === 2 ? entry.c2 : entry.c1;
                         targetObj[r.nombre_hoja] = vals;
                     } else {
-                        // Si es planilla de área especial, guardarla bajo su clave descriptiva si no estaba
                         const targetObj = pInfo.cuatrimestre === 2 ? entry.c2 : entry.c1;
                         targetObj[`${r.nombre_hoja} (${pInfo.nombre})`] = vals;
                     }
@@ -2326,27 +2378,85 @@ function iniciarModuloMigracion(modoInicial) {
             }
         }
 
+        // Función ligera en memoria para calcular promedio anual y áreas pendientes desde las hojas ya descargadas
+        const calcularResumenPromocionEnMemoria = (paquete) => {
+            const extraerNotaDeHoja = (hojaObj, clavesPrioridad) => {
+                if (!hojaObj || typeof hojaObj !== 'object') return null;
+                for (const k of clavesPrioridad) {
+                    if (hojaObj[k] !== undefined && hojaObj[k] !== null && String(hojaObj[k]).trim() !== '') {
+                        const n = Number(String(hojaObj[k]).replace(/,/g, '.'));
+                        if (!isNaN(n) && n >= 1 && n <= 10) return n;
+                    }
+                }
+                // Si no tiene columna Promedio explícita, promediar las notas numéricas de la hoja
+                let suma = 0, cant = 0;
+                for (const [k, v] of Object.entries(hojaObj)) {
+                    const kUp = String(k).toUpperCase();
+                    if (['NRO', 'NRO.', 'DNI', 'ESTADO', 'ACTIVOS', 'OCULTO', '_ROWINDEX'].includes(kUp)) continue;
+                    const n = Number(String(v ?? '').trim().replace(/,/g, '.'));
+                    if (!isNaN(n) && n >= 1 && n <= 10) {
+                        suma += Math.round(n * 100);
+                        cant++;
+                    }
+                }
+                return cant > 0 ? Math.trunc(suma / cant + 1e-9) / 100 : null;
+            };
+
+            const bol1 = paquete.c1['BOLETINES_CALIFICACIONES'] || {};
+            const bol2 = paquete.c2['BOLETINES_CALIFICACIONES_2DO'] || paquete.c2['BOLETINES_CALIFICACIONES'] || {};
+            const esp1 = paquete.c1['NOTAS_ÁREAS_ESPECIALES'] || {};
+            const esp2 = paquete.c2['NOTAS_ÁREAS_ESPECIALES'] || {};
+
+            const areasDef = [
+                { nombre: 'LENGUA', c1: extraerNotaDeHoja(paquete.c1['NOTAS_ÁREA_LENG'], ['Promedio.', 'Promedio', 'PROMEDIO']) ?? extraerNotaDeHoja(bol1, ['LENGUA']), c2: extraerNotaDeHoja(paquete.c2['NOTAS_ÁREA_LENG'], ['Promedio.', 'Promedio', 'PROMEDIO']) ?? extraerNotaDeHoja(bol2, ['LENGUA']) },
+                { nombre: 'MATEMÁTICA', c1: extraerNotaDeHoja(paquete.c1['NOTAS_ÁREA_MAT'], ['Promedio.', 'Promedio', 'PROMEDIO']) ?? extraerNotaDeHoja(bol1, ['MATEMÁTICA', 'MATEMATICA']), c2: extraerNotaDeHoja(paquete.c2['NOTAS_ÁREA_MAT'], ['Promedio.', 'Promedio', 'PROMEDIO']) ?? extraerNotaDeHoja(bol2, ['MATEMÁTICA', 'MATEMATICA']) },
+                { nombre: 'CS. SOCIALES', c1: extraerNotaDeHoja(paquete.c1['NOTAS_ÁREA_CS.SOCIALES'], ['Promedio.', 'Promedio', 'PROMEDIO']) ?? extraerNotaDeHoja(bol1, ['CS.SOCIALES']), c2: extraerNotaDeHoja(paquete.c2['NOTAS_ÁREA_CS.SOCIALES'], ['Promedio.', 'Promedio', 'PROMEDIO']) ?? extraerNotaDeHoja(bol2, ['CS.SOCIALES']) },
+                { nombre: 'CS. NATURALES', c1: extraerNotaDeHoja(paquete.c1['NOTAS_ÁREA_CS.NATURALES'], ['Promedio.', 'Promedio', 'PROMEDIO']) ?? extraerNotaDeHoja(bol1, ['CS.NATURALES Y TEGNOLOGIA', 'CS.NATURALES']), c2: extraerNotaDeHoja(paquete.c2['NOTAS_ÁREA_CS.NATURALES'], ['Promedio.', 'Promedio', 'PROMEDIO']) ?? extraerNotaDeHoja(bol2, ['CS.NATURALES Y TEGNOLOGIA', 'CS.NATURALES']) },
+                { nombre: 'ED. FÍSICA', c1: extraerNotaDeHoja(esp1, ['Ed. Física', 'Ed. Fisica', 'Ed Física']) ?? extraerNotaDeHoja(bol1, ['EDUCACION FÍSICA', 'EDUCACION FISICA']), c2: extraerNotaDeHoja(esp2, ['Ed. Física', 'Ed. Fisica', 'Ed Física']) ?? extraerNotaDeHoja(bol2, ['EDUCACION FÍSICA', 'EDUCACION FISICA']) },
+                { nombre: 'ED. ARTÍSTICA', c1: extraerNotaDeHoja(esp1, ['Ed.Artistica', 'Ed.Musica', 'EdMusica']) ?? extraerNotaDeHoja(bol1, ['EDUCACIÓN ARTISTICA', 'EDUCACION ARTISTICA']), c2: extraerNotaDeHoja(esp2, ['Ed.Artistica', 'Ed.Musica', 'EdMusica']) ?? extraerNotaDeHoja(bol2, ['EDUCACIÓN ARTISTICA', 'EDUCACION ARTISTICA']) },
+                { nombre: 'INGLÉS', c1: extraerNotaDeHoja(esp1, ['Ingles', 'Inglés']) ?? extraerNotaDeHoja(bol1, ['LENG. EXTRANJERA']), c2: extraerNotaDeHoja(esp2, ['Ingles', 'Inglés']) ?? extraerNotaDeHoja(bol2, ['LENG. EXTRANJERA']) }
+            ];
+
+            const pendientes = [];
+            let sumaPromAreas = 0;
+            for (const ar of areasDef) {
+                if (ar.c1 == null || ar.c2 == null || ar.c1 < 6.0 || ar.c2 < 6.0) {
+                    pendientes.push(ar.nombre);
+                } else {
+                    const promArea = Math.trunc(((ar.c1 + ar.c2) / 2.0) * 100.0 + 1e-9) / 100.0;
+                    sumaPromAreas += promArea;
+                }
+            }
+
+            if (pendientes.length === 0) {
+                const promAnual = Math.trunc((sumaPromAreas / 7.0) * 1000.0 + 1e-9) / 1000.0;
+                return { promedio_anual: promAnual, promovido: promAnual >= 6.0, areas_pendientes: [] };
+            }
+            return { promedio_anual: null, promovido: false, areas_pendientes: pendientes };
+        };
+
         const ahoraIso = new Date().toISOString();
         const registrosHistorial = alumnos1a5
             .filter(a => a.activo !== false && a.oculto !== true)
             .map(a => {
                 const dni = String(a.dni || '').trim();
                 const paquete = califsPorDni.get(dni) || { c1: {}, c2: {}, datos: {} };
-                const sitFinal = a.promovido
+                const calc = calcularResumenPromocionEnMemoria(paquete);
+                const sitFinal = calc.promovido
                     ? `PROMOVIDO A ${Number(a.grado) + 1}° GRADO`
-                    : `PENDIENTE / ADEUDA: ${(a.areas_pendientes || []).join(', ') || 'ÁREAS'}`;
+                    : `PENDIENTE / ADEUDA: ${(calc.areas_pendientes || []).join(', ') || 'ÁREAS'}`;
                 return {
                     alumno_dni: dni,
                     ciclo_lectivo: 2026,
                     apellido: String(a.apellido || '').trim(),
                     nombre: String(a.nombre || '').trim(),
-                    sexo: String(paquete.datos['SEXO'] || '').trim(),
+                    sexo: String(a.sexo || paquete.datos['SEXO'] || '').trim(),
                     grado: Number(a.grado),
                     seccion: String(a.seccion || 'A').trim().toUpperCase(),
-                    promedio_anual: a.promedio_anual != null ? Number(a.promedio_anual) : null,
-                    promovido: Boolean(a.promovido),
+                    promedio_anual: calc.promedio_anual,
+                    promovido: Boolean(calc.promovido),
                     situacion_final: sitFinal,
-                    areas_pendientes: Array.isArray(a.areas_pendientes) ? a.areas_pendientes : [],
+                    areas_pendientes: calc.areas_pendientes,
                     hojas_1er_cuatrimestre: paquete.c1,
                     hojas_2do_cuatrimestre: paquete.c2,
                     datos_personales: paquete.datos,
