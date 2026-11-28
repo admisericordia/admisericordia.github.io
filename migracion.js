@@ -39,7 +39,7 @@ function iniciarModuloMigracion(modoInicial) {
     modoInicial = modoInicial || 'cuatrimestre';
 
     const modalExistente = document.getElementById('modal-migracion');
-    if (modalExistente && document.getElementById('panel-modo-pase-grado') && document.getElementById('sync-alcance-select') && document.getElementById('panel-modo-ciclo-2027')) {
+    if (modalExistente && document.getElementById('panel-modo-pase-grado') && document.getElementById('sync-alcance-select') && document.getElementById('panel-modo-ciclo-2027') && document.getElementById('sync-errores-panel')) {
         const inst = M.Modal.getInstance(modalExistente) || M.Modal.init(modalExistente);
         inst.open();
         if (typeof window.cambiarModoMigracionPrincipal === 'function') {
@@ -478,6 +478,25 @@ function iniciarModuloMigracion(modoInicial) {
                             <div style="font-size:0.68rem; font-weight:700; color:#64748b; text-transform:uppercase;">Planillas Sincronizadas</div>
                             <div id="sync-ui-count" style="font-size:1.05rem; font-weight:800; color:#0369a1; margin-top:3px;">0</div>
                         </div>
+                    </div>
+
+                    <!-- Panel Dedicado de Errores de la Última Sincronización -->
+                    <div id="sync-errores-panel" style="display:none; margin-bottom:12px; border:1px solid #fecaca; border-radius:8px; background:#fff; overflow:hidden;">
+                        <div style="background:#fef2f2; border-bottom:1px solid #fecaca; padding:8px 12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                            <span style="display:inline-flex; align-items:center; gap:6px; font-size:0.78rem; font-weight:800; color:#991b1b;">
+                                <i class="material-icons" style="font-size:18px; color:#dc2626;">error_outline</i>
+                                <span id="sync-errores-titulo">Errores de la última sincronización (0)</span>
+                            </span>
+                            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                <button id="btn-sync-reintentar-errores" type="button" class="btn-small waves-effect waves-light orange darken-3" style="font-size:0.72rem; font-weight:700; height:28px; line-height:28px; padding:0 10px; border-radius:6px;">
+                                    <i class="material-icons left" style="font-size:15px; line-height:28px; margin-right:4px;">replay</i>Reintentar fallidas
+                                </button>
+                                <button id="btn-sync-copiar-errores" type="button" class="btn-small waves-effect grey lighten-4 grey-text text-darken-3" style="font-size:0.72rem; font-weight:700; height:28px; line-height:28px; padding:0 10px; border-radius:6px; box-shadow:none; border:1px solid #cbd5e1;">
+                                    <i class="material-icons left" style="font-size:15px; line-height:28px; margin-right:4px;">content_copy</i>Copiar detalle
+                                </button>
+                            </div>
+                        </div>
+                        <div id="sync-errores-lista" style="max-height:220px; overflow-y:auto; padding:0;"></div>
                     </div>
 
                     <!-- Consola de Ejecución en Vivo -->
@@ -1592,7 +1611,10 @@ function iniciarModuloMigracion(modoInicial) {
                 exitosa: info.exitosa !== undefined ? Boolean(info.exitosa) : row.dni_alumno === 'EXITOSA',
                 exitosas: Number(info.exitosas || 0),
                 fallidas: Number(info.fallidas || 0),
+                totalDetectadas: Number(info.totalDetectadas || 0),
                 origen: info.origen || row.hoja || 'MANUAL (Web)',
+                detalle: info.detalle || '',
+                errores: Array.isArray(info.errores) ? info.errores : [],
                 estadoTag: row.dni_alumno || (info.exitosa ? 'EXITOSA' : 'FALLIDA')
             };
         } catch (_) {
@@ -1600,8 +1622,20 @@ function iniciarModuloMigracion(modoInicial) {
         }
     }
 
-    async function registrarEstadoSyncEnSupabaseUI({ fechaIso, exitosa, exitosas, fallidas, totalDetectadas, origen, detalle }) {
+    async function registrarEstadoSyncEnSupabaseUI({ fechaIso, exitosa, exitosas, fallidas, totalDetectadas, origen, detalle, errores }) {
         try {
+            const erroresLimpios = Array.isArray(errores)
+                ? errores.slice(0, 100).map(e => ({
+                    planillaId: e.planillaId ?? null,
+                    spreadsheetId: String(e.spreadsheetId || ''),
+                    nombre: String(e.nombre || 'Sin nombre').slice(0, 140),
+                    etapa: String(e.etapa || 'Sincronización').slice(0, 80),
+                    motivo: String(e.motivo || '').slice(0, 220),
+                    detalleTecnico: String(e.detalleTecnico || '').slice(0, 300),
+                    hora: String(e.hora || '')
+                }))
+                : [];
+
             await fetch(`${AUDIT_SYNC_URL}/rest/v1/auditoria`, {
                 method: 'POST',
                 headers: {
@@ -1623,13 +1657,99 @@ function iniciarModuloMigracion(modoInicial) {
                         fallidas: Number(fallidas || 0),
                         totalDetectadas: Number(totalDetectadas || 0),
                         origen: origen || 'MANUAL (Web)',
-                        detalle: detalle || ''
+                        detalle: detalle || '',
+                        errores: erroresLimpios
                     })
                 })
             });
         } catch (_) {}
     }
     window.registrarEstadoSyncEnSupabaseUI = registrarEstadoSyncEnSupabaseUI;
+
+    function renderizarPanelErroresSyncUI(errores, fallidasReportadas = 0, metaInfo = null) {
+        const panel = document.getElementById('sync-errores-panel');
+        const titulo = document.getElementById('sync-errores-titulo');
+        const lista = document.getElementById('sync-errores-lista');
+        const btnRetry = document.getElementById('btn-sync-reintentar-errores');
+        const btnCopiar = document.getElementById('btn-sync-copiar-errores');
+
+        const listaErr = Array.isArray(errores) ? errores : [];
+        window._ultimosErroresSyncSheets = listaErr;
+
+        if (!panel || !lista) return;
+
+        const cantTotal = listaErr.length || Number(fallidasReportadas || 0);
+        if (cantTotal === 0) {
+            panel.style.display = 'none';
+            lista.innerHTML = '';
+            return;
+        }
+
+        panel.style.display = 'block';
+        if (titulo) {
+            titulo.textContent = `Errores de la última sincronización (${cantTotal})`;
+        }
+
+        if (listaErr.length === 0 && fallidasReportadas > 0) {
+            if (btnRetry) btnRetry.style.display = 'none';
+            if (btnCopiar) btnCopiar.style.display = 'none';
+            lista.innerHTML = `
+                <div style="padding:12px 14px; background:#fffbeb; color:#92400e; font-size:0.78rem; line-height:1.45;">
+                    <strong>Sin detalle guardado para esa ejecución:</strong> La sincronización anterior registró <strong>${Number(fallidasReportadas)} error(es)</strong> antes de habilitar el registro detallado${metaInfo && metaInfo.origen ? ` (${escapeHtml(metaInfo.origen)})` : ''}.
+                    A partir de la próxima sincronización, aquí aparecerá cada planilla fallida con su etapa y motivo exacto.
+                </div>`;
+            return;
+        }
+
+        if (btnCopiar) btnCopiar.style.display = 'inline-flex';
+        const tieneReintentables = listaErr.some(e => e && (e.planillaId || e.spreadsheetId || (e.nombre && e.nombre !== 'Error general')));
+        if (btnRetry) btnRetry.style.display = tieneReintentables ? 'inline-flex' : 'none';
+
+        const filasHtml = listaErr.map((e, idx) => {
+            const nombreTxt = escapeHtml(e.nombre || 'Sin nombre');
+            const etapaTxt = escapeHtml(e.etapa || 'Sincronización');
+            const motivoTxt = escapeHtml(e.motivo || 'Error desconocido');
+            const detalleTecRaw = String(e.detalleTecnico || '').trim();
+            const mostrarDetalleTec = detalleTecRaw && detalleTecRaw !== String(e.motivo || '').trim();
+            const horaTxt = e.hora ? `<span style="color:#94a3b8; font-size:0.68rem; margin-left:6px;">(${escapeHtml(e.hora)})</span>` : '';
+            const linkSheet = e.spreadsheetId
+                ? `<div style="margin-top:2px;"><a href="https://docs.google.com/spreadsheets/d/${encodeURIComponent(e.spreadsheetId)}/edit" target="_blank" rel="noopener noreferrer" style="font-size:0.7rem; color:#0369a1; font-weight:600; display:inline-flex; align-items:center; gap:2px;"><i class="material-icons" style="font-size:13px;">open_in_new</i>Abrir Sheet</a></div>`
+                : '';
+            const detalleHtml = mostrarDetalleTec
+                ? `<div style="margin-top:3px; font-family:monospace; font-size:0.69rem; color:#64748b; word-break:break-word;">${escapeHtml(detalleTecRaw)}</div>`
+                : '';
+
+            return `
+                <tr style="border-bottom:1px solid #f1f5f9;">
+                    <td style="padding:7px 8px; font-size:0.74rem; color:#64748b; vertical-align:top; text-align:center; width:34px;">${idx + 1}</td>
+                    <td style="padding:7px 8px; font-size:0.76rem; color:#0f172a; vertical-align:top; min-width:170px;">
+                        <div style="font-weight:700;">${nombreTxt}</div>
+                        ${linkSheet}
+                    </td>
+                    <td style="padding:7px 8px; vertical-align:top; white-space:nowrap;">
+                        <span style="display:inline-block; background:#fee2e2; color:#991b1b; border:1px solid #fecaca; border-radius:4px; padding:2px 6px; font-size:0.68rem; font-weight:700;">${etapaTxt}</span>
+                    </td>
+                    <td style="padding:7px 8px; font-size:0.76rem; vertical-align:top;">
+                        <div style="font-weight:700; color:#991b1b;">${motivoTxt}${horaTxt}</div>
+                        ${detalleHtml}
+                    </td>
+                </tr>`;
+        }).join('');
+
+        lista.innerHTML = `
+            <table style="width:100%; border-collapse:collapse;">
+                <thead>
+                    <tr style="background:#f8fafc; border-bottom:1px solid #e2e8f0;">
+                        <th style="padding:6px 8px; font-size:0.68rem; color:#475569; text-transform:uppercase; text-align:center;">#</th>
+                        <th style="padding:6px 8px; font-size:0.68rem; color:#475569; text-transform:uppercase;">Planilla</th>
+                        <th style="padding:6px 8px; font-size:0.68rem; color:#475569; text-transform:uppercase;">Etapa</th>
+                        <th style="padding:6px 8px; font-size:0.68rem; color:#475569; text-transform:uppercase;">Motivo y detalle</th>
+                    </tr>
+                </thead>
+                <tbody>${filasHtml}</tbody>
+            </table>`;
+    }
+    window.renderizarPanelErroresSyncUI = renderizarPanelErroresSyncUI;
 
     async function actualizarEstadoSyncUI() {
         const statusEl = document.getElementById('sync-ui-status');
@@ -1656,17 +1776,28 @@ function iniciarModuloMigracion(modoInicial) {
                 if (remoto.exitosa && remoto.fallidas === 0) {
                     resultEl.innerText = `✅ Exitosa (${tipoTxt})`;
                     resultEl.style.color = '#15803d';
-                } else if (remoto.exitosas > 0) {
-                    resultEl.innerText = `⚠️ Con ${remoto.fallidas} error(es) (${tipoTxt})`;
-                    resultEl.style.color = '#b45309';
                 } else {
-                    resultEl.innerText = `❌ Fallida (${tipoTxt})`;
-                    resultEl.style.color = '#b91c1c';
+                    const msgBase = remoto.exitosas > 0
+                        ? `⚠️ Con ${remoto.fallidas} error(es) (${tipoTxt})`
+                        : `❌ Fallida (${tipoTxt})`;
+                    resultEl.style.color = remoto.exitosas > 0 ? '#b45309' : '#b91c1c';
+                    resultEl.innerHTML = `${escapeHtml(msgBase)} <a href="javascript:void(0)" id="link-ver-errores-sync" style="margin-left:6px; text-decoration:underline; color:#b91c1c; font-weight:800;">Ver detalle</a>`;
+                    const linkErr = document.getElementById('link-ver-errores-sync');
+                    if (linkErr) {
+                        linkErr.addEventListener('click', () => {
+                            const panelErr = document.getElementById('sync-errores-panel');
+                            if (panelErr) {
+                                panelErr.style.display = 'block';
+                                panelErr.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                            }
+                        });
+                    }
                 }
             }
             if (countEl) {
                 countEl.innerText = String(remoto.exitosas || 0);
             }
+            renderizarPanelErroresSyncUI(remoto.errores || [], remoto.fallidas || 0, remoto);
             return;
         }
 
@@ -1675,6 +1806,7 @@ function iniciarModuloMigracion(modoInicial) {
             resultEl.innerText = 'Sin registros aún';
             resultEl.style.color = '#64748b';
         }
+        renderizarPanelErroresSyncUI([], 0);
     }
     window.actualizarEstadoSyncUI = actualizarEstadoSyncUI;
 
@@ -1718,6 +1850,46 @@ function iniciarModuloMigracion(modoInicial) {
     if (btnSyncManual) {
         btnSyncManual.addEventListener('click', async () => {
             await ejecutarSincronizacionManualSheetsUI();
+        });
+    }
+
+    const btnCopiarErroresSync = document.getElementById('btn-sync-copiar-errores');
+    if (btnCopiarErroresSync) {
+        btnCopiarErroresSync.addEventListener('click', async () => {
+            const errs = Array.isArray(window._ultimosErroresSyncSheets) ? window._ultimosErroresSyncSheets : [];
+            if (errs.length === 0) {
+                M.toast({ html: 'No hay errores detallados para copiar.', classes: 'orange darken-3' });
+                return;
+            }
+            const texto = errs.map((e, i) =>
+                `${i + 1}. ${e.nombre || 'Sin nombre'} | Etapa: ${e.etapa || 'Sincronización'} | Motivo: ${e.motivo || ''}${e.detalleTecnico && e.detalleTecnico !== e.motivo ? ` | Detalle: ${e.detalleTecnico}` : ''}`
+            ).join('\n');
+            try {
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    await navigator.clipboard.writeText(texto);
+                } else {
+                    const ta = document.createElement('textarea');
+                    ta.value = texto;
+                    ta.style.position = 'fixed';
+                    ta.style.opacity = '0';
+                    document.body.appendChild(ta);
+                    ta.select();
+                    document.execCommand('copy');
+                    ta.remove();
+                }
+                M.toast({ html: `📋 Se copiaron ${errs.length} error(es) al portapapeles.`, classes: 'teal darken-2' });
+            } catch (eCopy) {
+                M.toast({ html: 'No se pudo copiar al portapapeles: ' + eCopy.message, classes: 'red darken-3' });
+            }
+        });
+    }
+
+    const btnReintentarErroresSync = document.getElementById('btn-sync-reintentar-errores');
+    if (btnReintentarErroresSync) {
+        btnReintentarErroresSync.addEventListener('click', async () => {
+            if (typeof window.reintentarPlanillasFallidasSyncUI === 'function') {
+                await window.reintentarPlanillasFallidasSyncUI();
+            }
         });
     }
 
@@ -2801,13 +2973,59 @@ const APPS_SCRIPT_URLS_SYNC = [
 ];
 let _rrIndexSync = 0;
 
+function crearErrorSyncEtapa(stage, message) {
+    const err = new Error(message);
+    err.syncStage = stage;
+    return err;
+}
+
+function clasificarErrorSyncSheets(err, etapaPorDefecto = 'Sincronización') {
+    const etapa = (err && err.syncStage) || etapaPorDefecto;
+    const rawMsg = String((err && err.message) || err || 'Error desconocido').trim();
+    const detalleTecnico = rawMsg.length > 300 ? `${rawMsg.slice(0, 300)}…` : rawMsg;
+
+    let motivo = detalleTecnico || 'Error inesperado durante la sincronización';
+    if ((err && err.name === 'AbortError') || /abort|timeout|tiempo de espera/i.test(rawMsg)) {
+        motivo = 'Tiempo de espera agotado (>90s) esperando respuesta de Google Apps Script';
+    } else if (/HTTP 429|Too Many Requests|quota|cuota|Service invoked too many times|Rate Limit/i.test(rawMsg)) {
+        motivo = 'Límite de cuota o saturación temporal de Google Apps Script';
+    } else if (/HTTP 401|HTTP 403|Access denied|permission|permiso|unauthorized/i.test(rawMsg)) {
+        motivo = 'Sin permisos para acceder a la planilla en Google Drive';
+    } else if (/HTTP 404|not found|no encontrad|Document is missing|eliminad|trashed/i.test(rawMsg)) {
+        motivo = 'Planilla no encontrada o eliminada en Google Drive';
+    } else if (/HTTP 5\d\d|Service Unavailable|Bad Gateway|Internal Server Error/i.test(rawMsg)) {
+        motivo = 'Error temporal en los servidores de Google Apps Script (HTTP 5xx)';
+    } else if (/Respuesta no JSON|<!DOCTYPE|<html/i.test(rawMsg)) {
+        motivo = 'Google Apps Script devolvió una página HTML en lugar de datos (posible saturación, cuota excedida o error temporal)';
+    } else if (/Failed to fetch|NetworkError|Load failed|ERR_NETWORK|fetch failed/i.test(rawMsg)) {
+        motivo = 'Error de conexión de red al comunicarse con el servidor';
+    } else if (/no tiene spreadsheet_id/i.test(rawMsg)) {
+        motivo = 'La planilla no tiene spreadsheet_id configurado en Supabase';
+    } else if (/No se recibieron datos/i.test(rawMsg)) {
+        motivo = 'Google Sheets no devolvió datos para esta planilla';
+    } else if (/planilla_hojas/i.test(rawMsg)) {
+        motivo = 'Error al actualizar estructura de hojas en Supabase';
+    } else if (/Error actualizando alumnos/i.test(rawMsg)) {
+        motivo = 'Error al guardar alumnos en Supabase';
+    } else if (/Error actualizando matrículas/i.test(rawMsg)) {
+        motivo = 'Error al guardar matrículas en Supabase';
+    } else if (/Error guardando calificaciones/i.test(rawMsg)) {
+        motivo = 'Error al guardar calificaciones en Supabase';
+    } else if (/propagando notas especiales|Propagación|consolidando notas/i.test(rawMsg)) {
+        motivo = 'Error al consolidar notas de área especial en la planilla regular';
+    }
+
+    return { etapa, motivo, detalleTecnico };
+}
+window.clasificarErrorSyncSheets = clasificarErrorSyncSheets;
+
 async function fetchAppsScriptSyncConReintento(action, payload, intentos = 3) {
     let ultimoError = null;
     for (let i = 0; i < intentos; i++) {
         const url = APPS_SCRIPT_URLS_SYNC[(_rrIndexSync++) % APPS_SCRIPT_URLS_SYNC.length];
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 90000);
         try {
-            const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), 90000);
             const res = await fetch(url, {
                 method: 'POST',
                 headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -2816,21 +3034,32 @@ async function fetchAppsScriptSyncConReintento(action, payload, intentos = 3) {
             });
             clearTimeout(timer);
             const text = await res.text();
+            if (!res.ok) {
+                const snippet = text.replace(/\s+/g, ' ').trim().slice(0, 160);
+                throw crearErrorSyncEtapa('Lectura Google Sheets', `HTTP ${res.status} en Google Apps Script${snippet ? ': ' + snippet : ''}`);
+            }
             let json;
             try {
                 json = JSON.parse(text);
             } catch (e) {
-                throw new Error(`Respuesta no JSON de Apps Script: ${text.substring(0, 120)}`);
+                throw crearErrorSyncEtapa('Lectura Google Sheets', `Respuesta no JSON de Apps Script (HTTP ${res.status}): ${text.replace(/\s+/g, ' ').substring(0, 160)}`);
             }
             if (json && json.status === 'error') {
-                throw new Error(json.message || 'Error devuelto por Google Apps Script');
+                throw crearErrorSyncEtapa('Lectura Google Sheets', json.message || 'Error devuelto por Google Apps Script');
             }
             return json.data !== undefined ? json.data : json;
         } catch (err) {
-            ultimoError = err;
+            clearTimeout(timer);
+            if (err && err.name === 'AbortError') {
+                ultimoError = crearErrorSyncEtapa('Lectura Google Sheets', `Tiempo de espera agotado (>90s) en intento ${i + 1}/${intentos}`);
+            } else {
+                if (err && !err.syncStage) err.syncStage = 'Lectura Google Sheets';
+                ultimoError = err;
+            }
             await new Promise(r => setTimeout(r, 1500 * (i + 1)));
         }
     }
+    if (ultimoError && !ultimoError.syncStage) ultimoError.syncStage = 'Lectura Google Sheets';
     throw ultimoError;
 }
 
@@ -2924,9 +3153,9 @@ function limpiarCacheLocalPlanilla(planilla) {
 
 async function sincronizarCursoIndividualDesdeSheets(planilla, client) {
     client = client || window.supabaseClient;
-    if (!client) throw new Error('Cliente Supabase no disponible.');
+    if (!client) throw crearErrorSyncEtapa('Conexión Supabase', 'Cliente Supabase no disponible.');
     if (!planilla || !planilla.spreadsheet_id) {
-        throw new Error(`La planilla "${planilla ? planilla.nombre : ''}" no tiene spreadsheet_id.`);
+        throw crearErrorSyncEtapa('Validación de planilla', `La planilla "${planilla ? planilla.nombre : ''}" no tiene spreadsheet_id.`);
     }
 
     const emailAdmin = 'misericordiaplanillas@gmail.com';
@@ -2937,7 +3166,7 @@ async function sincronizarCursoIndividualDesdeSheets(planilla, client) {
     ]);
 
     if (!rawCursoData || rawCursoData.error) {
-        throw new Error((rawCursoData && rawCursoData.error) || 'No se recibieron datos de Google Sheets');
+        throw crearErrorSyncEtapa('Lectura Google Sheets', (rawCursoData && rawCursoData.error) || 'No se recibieron datos de Google Sheets');
     }
 
     const cursoData = normalizarFormatoCursoSync(rawCursoData);
@@ -2964,7 +3193,7 @@ async function sincronizarCursoIndividualDesdeSheets(planilla, client) {
         const { error: errHojas } = await client
             .from('planilla_hojas')
             .upsert(Array.from(hojasMap.values()), { onConflict: 'planilla_id,nombre_hoja' });
-        if (errHojas) console.warn('[SyncSheets] Aviso en planilla_hojas:', errHojas.message);
+        if (errHojas) throw crearErrorSyncEtapa('Estructura de hojas (Supabase)', `Error actualizando planilla_hojas en ${planilla.nombre}: ${errHojas.message}`);
     }
 
     // 2. Preparar batch de alumnos, matrículas y calificaciones
@@ -3189,14 +3418,14 @@ async function sincronizarCursoIndividualDesdeSheets(planilla, client) {
         const { error: errAl } = await client
             .from('alumnos')
             .upsert(Array.from(alumnosMap.values()), { onConflict: 'dni' });
-        if (errAl) throw new Error(`Error actualizando alumnos en ${planilla.nombre}: ${errAl.message}`);
+        if (errAl) throw crearErrorSyncEtapa('Guardado Alumnos (Supabase)', `Error actualizando alumnos en ${planilla.nombre}: ${errAl.message}`);
     }
 
     if (matriculasMap.size > 0) {
         const { error: errMat } = await client
             .from('alumno_planillas')
             .upsert(Array.from(matriculasMap.values()), { onConflict: 'planilla_id,alumno_dni' });
-        if (errMat) throw new Error(`Error actualizando matrículas en ${planilla.nombre}: ${errMat.message}`);
+        if (errMat) throw crearErrorSyncEtapa('Guardado Matrículas (Supabase)', `Error actualizando matrículas en ${planilla.nombre}: ${errMat.message}`);
     }
 
     if (calificacionesMap.size > 0) {
@@ -3219,7 +3448,7 @@ async function sincronizarCursoIndividualDesdeSheets(planilla, client) {
             const { error: errCal } = await client
                 .from('calificaciones')
                 .upsert(chunk, { onConflict: 'planilla_id,alumno_dni,nombre_hoja' });
-            if (errCal) throw new Error(`Error guardando calificaciones en ${planilla.nombre}: ${errCal.message}`);
+            if (errCal) throw crearErrorSyncEtapa('Guardado Calificaciones (Supabase)', `Error guardando calificaciones en ${planilla.nombre}: ${errCal.message}`);
         }
 
         // Registrar en auditoría si alguna calificación que ya existía en Supabase fue modificada por la sincronización
@@ -3283,7 +3512,9 @@ async function sincronizarCursoIndividualDesdeSheets(planilla, client) {
         try {
             await propagarNotasEspecialesEnLoteSync(planilla, infoPlanillaSync, students, client);
         } catch (errProp) {
-            console.warn(`[SyncSheets] Aviso propagando notas especiales de ${planilla.nombre}:`, errProp.message);
+            limpiarCacheLocalPlanilla(planilla);
+            if (errProp && !errProp.syncStage) errProp.syncStage = 'Propagación Área Especial';
+            throw errProp;
         }
     }
 
@@ -3421,9 +3652,12 @@ async function propagarNotasEspecialesEnLoteSync(planillaEspecial, infoEsp, stud
     }
 
     if (upserts.length > 0) {
-        await client
+        const { error: errPropUpsert } = await client
             .from('calificaciones')
             .upsert(upserts, { onConflict: 'planilla_id,alumno_dni,nombre_hoja' });
+        if (errPropUpsert) {
+            throw crearErrorSyncEtapa('Propagación Área Especial', `Error consolidando notas en ${regPlanilla.nombre}: ${errPropUpsert.message}`);
+        }
         limpiarCacheLocalPlanilla(regPlanilla);
     }
 }
@@ -3455,8 +3689,9 @@ async function recargarPlanillaAbiertaEnPantallaSiCorresponde() {
     }
 }
 
-async function ejecutarSincronizacionManualSheetsUI() {
+async function ejecutarSincronizacionManualSheetsUI(planillasForzadas = null) {
     const btnSyncManual = document.getElementById('btn-sync-ahora-manual');
+    const btnReintentar = document.getElementById('btn-sync-reintentar-errores');
     const consolaContent = document.getElementById('sync-consola-content');
     const consolaResumen = document.getElementById('sync-consola-resumen');
     const progressWrapper = document.getElementById('sync-progress-wrapper');
@@ -3471,6 +3706,7 @@ async function ejecutarSincronizacionManualSheetsUI() {
     const seccionFiltro = document.getElementById('sync-seccion-select')?.value || 'TODAS';
     const cuatriFiltro = document.getElementById('sync-cuatri-select')?.value || '2';
     const incluirEspeciales = document.getElementById('sync-incluir-especiales') ? document.getElementById('sync-incluir-especiales').checked : true;
+    const esReintento = Array.isArray(planillasForzadas) && planillasForzadas.length > 0;
 
     const logConsola = (msg) => {
         if (!consolaContent) return;
@@ -3482,87 +3718,95 @@ async function ejecutarSincronizacionManualSheetsUI() {
         btnSyncManual.disabled = true;
         btnSyncManual.innerHTML = '<i class="material-icons left">loop</i>SINCRONIZANDO...';
     }
+    if (btnReintentar) btnReintentar.disabled = true;
     if (progressWrapper) progressWrapper.style.display = 'block';
     if (progressBar) progressBar.style.width = '2%';
     if (progressPct) progressPct.textContent = '0%';
+    if (typeof window.renderizarPanelErroresSyncUI === 'function') {
+        window.renderizarPanelErroresSyncUI([], 0);
+    }
 
     try {
         const client = window.supabaseClient;
-        if (!client) throw new Error('No se encontró conexión con Supabase.');
-
-        const { data: todasPlanillas, error: errPl } = await client
-            .from('planillas')
-            .select('id, nombre, spreadsheet_id, activo')
-            .eq('activo', true)
-            .order('nombre');
-
-        if (errPl) throw new Error('Error consultando catálogo de planillas: ' + errPl.message);
-
-        const inputPlanilla = document.getElementById('select-planilla');
-        const nombreActual = String(window.currentPlanillaNombre || (inputPlanilla && inputPlanilla.value) || '').trim();
-        const idActual = String(window.currentSpreadsheetId || '').trim();
+        if (!client) throw crearErrorSyncEtapa('Conexión Supabase', 'No se encontró conexión con Supabase.');
 
         let planillasObjetivo = [];
 
-        if (alcance === 'actual') {
-            if (!nombreActual && !idActual) {
-                M.toast({ html: '⚠️ No hay ninguna planilla seleccionada en pantalla. Selecciona un Grado o abre una planilla.', classes: 'orange darken-3' });
-                const selAlc = document.getElementById('sync-alcance-select');
-                if (selAlc) {
-                    selAlc.value = 'grado';
-                    selAlc.dispatchEvent(new Event('change'));
-                }
-                return;
-            }
-            const principal = (todasPlanillas || []).find(p =>
-                (idActual && (p.spreadsheet_id === idActual || String(p.id) === idActual)) ||
-                (nombreActual && p.nombre.trim().toUpperCase() === nombreActual.toUpperCase())
-            );
-            if (!principal) {
-                throw new Error(`No se encontró la planilla "${nombreActual || idActual}" en la tabla planillas de Supabase.`);
-            }
-            planillasObjetivo.push(principal);
-
-            // Si está marcado "incluir especiales" y la planilla actual es regular, incluir las especiales de ese mismo grado/sección/cuatrimestre
-            const infoPrin = parsePlanillaInfoSync(principal.nombre);
-            if (incluirEspeciales && !infoPrin.esEspecial && infoPrin.grado && infoPrin.seccion) {
-                const especialesCurso = (todasPlanillas || []).filter(p => {
-                    const inf = parsePlanillaInfoSync(p.nombre);
-                    return inf.esEspecial && inf.grado === infoPrin.grado && inf.seccion === infoPrin.seccion && inf.esSegundo === infoPrin.esSegundo;
-                });
-                planillasObjetivo.push(...especialesCurso);
-            }
-        } else if (alcance === 'grado') {
-            planillasObjetivo = (todasPlanillas || []).filter(p => {
-                const inf = parsePlanillaInfoSync(p.nombre);
-                if (!incluirEspeciales && inf.esEspecial) return false;
-                if (gradoFiltro !== 'TODOS' && inf.grado !== String(gradoFiltro)) return false;
-                if (seccionFiltro !== 'TODAS' && inf.seccion !== String(seccionFiltro).toUpperCase()) return false;
-                if (cuatriFiltro !== 'AMBOS' && String(inf.esSegundo) !== String(cuatriFiltro)) return false;
-                return Boolean(inf.grado);
-            });
-        } else if (alcance === 'todas_2do') {
-            planillasObjetivo = (todasPlanillas || []).filter(p => {
-                if (/^RESET\b/i.test(p.nombre)) return false;
-                const inf = parsePlanillaInfoSync(p.nombre);
-                if (!incluirEspeciales && inf.esEspecial) return false;
-                return inf.esSegundo === 2 && Boolean(inf.grado);
-            });
-        } else if (alcance === 'todas_1ro') {
-            planillasObjetivo = (todasPlanillas || []).filter(p => {
-                if (/^RESET\b/i.test(p.nombre)) return false;
-                const inf = parsePlanillaInfoSync(p.nombre);
-                if (!incluirEspeciales && inf.esEspecial) return false;
-                return inf.esSegundo === 1 && Boolean(inf.grado);
-            });
+        if (esReintento) {
+            planillasObjetivo = [...planillasForzadas];
         } else {
-            // 'todas': Todos los grados y todas las áreas especiales existentes
-            planillasObjetivo = (todasPlanillas || []).filter(p => {
-                if (/^RESET\b/i.test(p.nombre)) return false;
-                const inf = parsePlanillaInfoSync(p.nombre);
-                if (!incluirEspeciales && inf.esEspecial) return false;
-                return Boolean(p.spreadsheet_id);
-            });
+            const { data: todasPlanillas, error: errPl } = await client
+                .from('planillas')
+                .select('id, nombre, spreadsheet_id, activo')
+                .eq('activo', true)
+                .order('nombre');
+
+            if (errPl) throw crearErrorSyncEtapa('Catálogo de planillas (Supabase)', 'Error consultando catálogo de planillas: ' + errPl.message);
+
+            const inputPlanilla = document.getElementById('select-planilla');
+            const nombreActual = String(window.currentPlanillaNombre || (inputPlanilla && inputPlanilla.value) || '').trim();
+            const idActual = String(window.currentSpreadsheetId || '').trim();
+
+            if (alcance === 'actual') {
+                if (!nombreActual && !idActual) {
+                    M.toast({ html: '⚠️ No hay ninguna planilla seleccionada en pantalla. Selecciona un Grado o abre una planilla.', classes: 'orange darken-3' });
+                    const selAlc = document.getElementById('sync-alcance-select');
+                    if (selAlc) {
+                        selAlc.value = 'grado';
+                        selAlc.dispatchEvent(new Event('change'));
+                    }
+                    return;
+                }
+                const principal = (todasPlanillas || []).find(p =>
+                    (idActual && (p.spreadsheet_id === idActual || String(p.id) === idActual)) ||
+                    (nombreActual && p.nombre.trim().toUpperCase() === nombreActual.toUpperCase())
+                );
+                if (!principal) {
+                    throw crearErrorSyncEtapa('Validación de planilla', `No se encontró la planilla "${nombreActual || idActual}" en la tabla planillas de Supabase.`);
+                }
+                planillasObjetivo.push(principal);
+
+                // Si está marcado "incluir especiales" y la planilla actual es regular, incluir las especiales de ese mismo grado/sección/cuatrimestre
+                const infoPrin = parsePlanillaInfoSync(principal.nombre);
+                if (incluirEspeciales && !infoPrin.esEspecial && infoPrin.grado && infoPrin.seccion) {
+                    const especialesCurso = (todasPlanillas || []).filter(p => {
+                        const inf = parsePlanillaInfoSync(p.nombre);
+                        return inf.esEspecial && inf.grado === infoPrin.grado && inf.seccion === infoPrin.seccion && inf.esSegundo === infoPrin.esSegundo;
+                    });
+                    planillasObjetivo.push(...especialesCurso);
+                }
+            } else if (alcance === 'grado') {
+                planillasObjetivo = (todasPlanillas || []).filter(p => {
+                    const inf = parsePlanillaInfoSync(p.nombre);
+                    if (!incluirEspeciales && inf.esEspecial) return false;
+                    if (gradoFiltro !== 'TODOS' && inf.grado !== String(gradoFiltro)) return false;
+                    if (seccionFiltro !== 'TODAS' && inf.seccion !== String(seccionFiltro).toUpperCase()) return false;
+                    if (cuatriFiltro !== 'AMBOS' && String(inf.esSegundo) !== String(cuatriFiltro)) return false;
+                    return Boolean(inf.grado);
+                });
+            } else if (alcance === 'todas_2do') {
+                planillasObjetivo = (todasPlanillas || []).filter(p => {
+                    if (/^RESET\b/i.test(p.nombre)) return false;
+                    const inf = parsePlanillaInfoSync(p.nombre);
+                    if (!incluirEspeciales && inf.esEspecial) return false;
+                    return inf.esSegundo === 2 && Boolean(inf.grado);
+                });
+            } else if (alcance === 'todas_1ro') {
+                planillasObjetivo = (todasPlanillas || []).filter(p => {
+                    if (/^RESET\b/i.test(p.nombre)) return false;
+                    const inf = parsePlanillaInfoSync(p.nombre);
+                    if (!incluirEspeciales && inf.esEspecial) return false;
+                    return inf.esSegundo === 1 && Boolean(inf.grado);
+                });
+            } else {
+                // 'todas': Todos los grados y todas las áreas especiales existentes
+                planillasObjetivo = (todasPlanillas || []).filter(p => {
+                    if (/^RESET\b/i.test(p.nombre)) return false;
+                    const inf = parsePlanillaInfoSync(p.nombre);
+                    if (!incluirEspeciales && inf.esEspecial) return false;
+                    return Boolean(p.spreadsheet_id);
+                });
+            }
         }
 
         // Ordenar: primero las regulares, luego las especiales
@@ -3580,15 +3824,20 @@ async function ejecutarSincronizacionManualSheetsUI() {
         }
 
         if (consolaContent) {
-            consolaContent.textContent = `> [${new Date().toLocaleTimeString('es-AR')}] 🚀 Iniciando sincronización de ${planillasObjetivo.length} planilla(s) desde Google Sheets hacia Supabase...`;
+            const prefixMsg = esReintento ? '🔁 Reintentando' : '🚀 Iniciando sincronización de';
+            consolaContent.textContent = `> [${new Date().toLocaleTimeString('es-AR')}] ${prefixMsg} ${planillasObjetivo.length} planilla(s) desde Google Sheets hacia Supabase...`;
         }
-        M.toast({ html: `🔄 Sincronizando ${planillasObjetivo.length} planilla(s) desde Google Sheets...`, classes: 'teal darken-2' });
+        M.toast({
+            html: `${esReintento ? '🔁 Reintentando' : '🔄 Sincronizando'} ${planillasObjetivo.length} planilla(s) desde Google Sheets...`,
+            classes: 'teal darken-2'
+        });
 
         let completadas = 0;
         let exitosas = 0;
         let fallidas = 0;
         let totalAlumnos = 0;
         let totalHojas = 0;
+        const erroresDetalle = [];
 
         const CONCURRENCIA = 3;
         for (let i = 0; i < planillasObjetivo.length; i += CONCURRENCIA) {
@@ -3603,13 +3852,28 @@ async function ejecutarSincronizacionManualSheetsUI() {
                     logConsola(`✔ ${pl.nombre} ➔ ${resCurso.alumnosSincronizados} alumnos | ${resCurso.registrosCalificaciones} hojas de notas actualizadas.`);
                 } catch (errCurso) {
                     fallidas++;
-                    logConsola(`❌ ${pl.nombre} ➔ Error: ${errCurso.message}`);
+                    const infoErr = clasificarErrorSyncSheets(errCurso);
+                    erroresDetalle.push({
+                        planillaId: pl.id ?? null,
+                        spreadsheetId: pl.spreadsheet_id || '',
+                        nombre: pl.nombre,
+                        etapa: infoErr.etapa,
+                        motivo: infoErr.motivo,
+                        detalleTecnico: infoErr.detalleTecnico,
+                        hora: new Date().toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+                    });
+                    logConsola(`❌ ${pl.nombre} [${infoErr.etapa}] ➔ ${infoErr.motivo} (${infoErr.detalleTecnico})`);
+                    if (typeof window.renderizarPanelErroresSyncUI === 'function') {
+                        window.renderizarPanelErroresSyncUI(erroresDetalle, fallidas);
+                    }
                 } finally {
                     completadas++;
                     const pct = Math.round((completadas / planillasObjetivo.length) * 100);
                     if (progressBar) progressBar.style.width = `${pct}%`;
                     if (progressPct) progressPct.textContent = `${pct}%`;
-                    if (consolaResumen) consolaResumen.textContent = `${completadas}/${planillasObjetivo.length} procesadas (${exitosas} OK)`;
+                    if (consolaResumen) {
+                        consolaResumen.textContent = `${completadas}/${planillasObjetivo.length} procesadas (${exitosas} OK${fallidas > 0 ? `, ${fallidas} error(es)` : ''})`;
+                    }
                     if (countEl) countEl.textContent = String(exitosas);
                 }
             }));
@@ -3619,7 +3883,11 @@ async function ejecutarSincronizacionManualSheetsUI() {
         const dtAhora = new Date(fechaSyncIso);
         const ahoraStr = `${dtAhora.toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit', year: 'numeric' })} · ${dtAhora.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })}`;
         if (timeEl) timeEl.textContent = ahoraStr;
-        if (progressLabel) progressLabel.textContent = `¡Sincronización finalizada! (${exitosas} planilla(s) actualizadas)`;
+        if (progressLabel) {
+            progressLabel.textContent = fallidas > 0
+                ? `¡Sincronización finalizada! (${exitosas} OK, ${fallidas} error(es))`
+                : `¡Sincronización finalizada! (${exitosas} planilla(s) actualizadas)`;
+        }
 
         if (typeof window.registrarEstadoSyncEnSupabaseUI === 'function') {
             await window.registrarEstadoSyncEnSupabaseUI({
@@ -3628,12 +3896,16 @@ async function ejecutarSincronizacionManualSheetsUI() {
                 exitosas,
                 fallidas,
                 totalDetectadas: planillasObjetivo.length,
-                origen: 'MANUAL (Web)',
-                detalle: `Sincronización manual (${exitosas} OK, ${fallidas} errores)`
+                origen: esReintento ? 'MANUAL - Reintento (Web)' : 'MANUAL (Web)',
+                detalle: `${esReintento ? 'Reintento manual' : 'Sincronización manual'} (${exitosas} OK, ${fallidas} errores)`,
+                errores: erroresDetalle
             });
         }
         if (typeof window.actualizarEstadoSyncUI === 'function') {
             await window.actualizarEstadoSyncUI();
+        }
+        if (typeof window.renderizarPanelErroresSyncUI === 'function') {
+            window.renderizarPanelErroresSyncUI(erroresDetalle, fallidas);
         }
 
         logConsola(`🏁 Proceso completado: ${exitosas} planilla(s) sincronizadas con éxito${fallidas > 0 ? `, ${fallidas} con error` : ''}.`);
@@ -3641,14 +3913,32 @@ async function ejecutarSincronizacionManualSheetsUI() {
         // Si hay una planilla abierta en pantalla, recargarla automáticamente para mostrar las notas recién sincronizadas
         await recargarPlanillaAbiertaEnPantallaSiCorresponde();
 
-        M.toast({
-            html: `✅ Sincronización completada: ${exitosas} planilla(s) actualizadas desde Google Sheets.`,
-            classes: 'green darken-2',
-            displayLength: 5000
-        });
+        if (fallidas === 0) {
+            M.toast({
+                html: `✅ Sincronización completada: ${exitosas} planilla(s) actualizadas desde Google Sheets.`,
+                classes: 'green darken-2',
+                displayLength: 5000
+            });
+        } else {
+            M.toast({
+                html: `⚠️ Sincronización finalizada con ${fallidas} error(es) (${exitosas} OK). Revisá el detalle en el panel de errores.`,
+                classes: 'orange darken-4',
+                displayLength: 7000
+            });
+        }
     } catch (err) {
         console.error('[SyncSheets] Error en sincronización manual:', err);
-        logConsola(`❌ Error general: ${err.message}`);
+        const infoErrGeneral = clasificarErrorSyncSheets(err, 'Sincronización manual');
+        const errGeneralObj = [{
+            planillaId: null,
+            spreadsheetId: '',
+            nombre: 'Error general',
+            etapa: infoErrGeneral.etapa,
+            motivo: infoErrGeneral.motivo,
+            detalleTecnico: infoErrGeneral.detalleTecnico,
+            hora: new Date().toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+        }];
+        logConsola(`❌ Error general [${infoErrGeneral.etapa}]: ${infoErrGeneral.motivo} (${infoErrGeneral.detalleTecnico})`);
         if (typeof window.registrarEstadoSyncEnSupabaseUI === 'function') {
             await window.registrarEstadoSyncEnSupabaseUI({
                 fechaIso: new Date().toISOString(),
@@ -3656,22 +3946,176 @@ async function ejecutarSincronizacionManualSheetsUI() {
                 exitosas: 0,
                 fallidas: 1,
                 totalDetectadas: 0,
-                origen: 'MANUAL (Web)',
-                detalle: err.message
+                origen: esReintento ? 'MANUAL - Reintento (Web)' : 'MANUAL (Web)',
+                detalle: infoErrGeneral.motivo,
+                errores: errGeneralObj
             });
         }
         if (typeof window.actualizarEstadoSyncUI === 'function') {
             await window.actualizarEstadoSyncUI();
         }
-        M.toast({ html: '❌ Error en sincronización: ' + err.message, classes: 'red darken-3' });
+        if (typeof window.renderizarPanelErroresSyncUI === 'function') {
+            window.renderizarPanelErroresSyncUI(errGeneralObj, 1);
+        }
+        M.toast({ html: '❌ Error en sincronización: ' + infoErrGeneral.motivo, classes: 'red darken-3', displayLength: 6500 });
     } finally {
         if (btnSyncManual) {
             btnSyncManual.disabled = false;
             btnSyncManual.innerHTML = '<i class="material-icons left">sync</i>SINCRONIZAR AHORA';
         }
+        if (btnReintentar) btnReintentar.disabled = false;
     }
 }
 window.ejecutarSincronizacionManualSheetsUI = ejecutarSincronizacionManualSheetsUI;
+
+window.reintentarPlanillasFallidasSyncUI = async function() {
+    const errs = Array.isArray(window._ultimosErroresSyncSheets) ? window._ultimosErroresSyncSheets : [];
+    if (errs.length === 0) {
+        M.toast({ html: 'No hay planillas fallidas para reintentar.', classes: 'orange darken-3' });
+        return;
+    }
+
+    const client = window.supabaseClient;
+    if (!client) {
+        M.toast({ html: 'No hay conexión con Supabase para buscar las planillas.', classes: 'red darken-3' });
+        return;
+    }
+
+    try {
+        const { data: todasPlanillas, error: errPl } = await client
+            .from('planillas')
+            .select('id, nombre, spreadsheet_id, activo')
+            .eq('activo', true);
+
+        if (errPl) throw new Error(errPl.message);
+
+        const seleccionadas = new Map();
+        for (const e of errs) {
+            if (!e) continue;
+            const match = (todasPlanillas || []).find(p =>
+                (e.planillaId != null && String(p.id) === String(e.planillaId)) ||
+                (e.spreadsheetId && p.spreadsheet_id === e.spreadsheetId) ||
+                (e.nombre && p.nombre && p.nombre.trim().toUpperCase() === String(e.nombre).trim().toUpperCase())
+            );
+            if (match) seleccionadas.set(String(match.id), match);
+        }
+
+        const lista = Array.from(seleccionadas.values());
+        if (lista.length === 0) {
+            M.toast({ html: '⚠️ No se encontraron planillas activas que coincidan con los errores registrados.', classes: 'orange darken-3' });
+            return;
+        }
+
+        await ejecutarSincronizacionManualSheetsUI(lista);
+    } catch (err) {
+        M.toast({ html: '❌ Error preparando reintento: ' + err.message, classes: 'red darken-3' });
+    }
+};
+
+function mostrarModalErroresSyncRapido(errores, exitosas = 0, total = 0) {
+    const lista = Array.isArray(errores) ? errores : [];
+    if (lista.length === 0) return;
+
+    const existente = document.getElementById('modal-sync-rapido-errores');
+    if (existente) {
+        try {
+            const instOld = M.Modal.getInstance(existente);
+            if (instOld) instOld.destroy();
+        } catch (_) {}
+        existente.remove();
+    }
+
+    const filas = lista.map((e, idx) => {
+        const nombreTxt = escapeHtml(e.nombre || 'Sin nombre');
+        const etapaTxt = escapeHtml(e.etapa || 'Sincronización');
+        const motivoTxt = escapeHtml(e.motivo || 'Error desconocido');
+        const detTxt = String(e.detalleTecnico || '').trim();
+        const mostrarDet = detTxt && detTxt !== String(e.motivo || '').trim();
+        const linkSheet = e.spreadsheetId
+            ? `<div style="margin-top:2px;"><a href="https://docs.google.com/spreadsheets/d/${encodeURIComponent(e.spreadsheetId)}/edit" target="_blank" rel="noopener noreferrer" style="font-size:0.72rem; color:#0369a1; font-weight:600; display:inline-flex; align-items:center; gap:2px;"><i class="material-icons" style="font-size:13px;">open_in_new</i>Abrir Sheet</a></div>`
+            : '';
+
+        return `
+            <tr style="border-bottom:1px solid #f1f5f9;">
+                <td style="padding:8px; font-size:0.76rem; color:#64748b; text-align:center; vertical-align:top;">${idx + 1}</td>
+                <td style="padding:8px; font-size:0.78rem; color:#0f172a; vertical-align:top;">
+                    <div style="font-weight:700;">${nombreTxt}</div>
+                    ${linkSheet}
+                </td>
+                <td style="padding:8px; vertical-align:top; white-space:nowrap;">
+                    <span style="display:inline-block; background:#fee2e2; color:#991b1b; border:1px solid #fecaca; border-radius:4px; padding:2px 6px; font-size:0.7rem; font-weight:700;">${etapaTxt}</span>
+                </td>
+                <td style="padding:8px; font-size:0.78rem; vertical-align:top;">
+                    <div style="font-weight:700; color:#991b1b;">${motivoTxt}</div>
+                    ${mostrarDet ? `<div style="margin-top:3px; font-family:monospace; font-size:0.7rem; color:#64748b; word-break:break-word;">${escapeHtml(detTxt)}</div>` : ''}
+                </td>
+            </tr>`;
+    }).join('');
+
+    const resumenTxt = total > 0
+        ? `Se procesaron ${total} planilla(s): ${exitosas} OK y ${lista.length} con error.`
+        : `Se detectaron ${lista.length} error(es) durante la sincronización.`;
+
+    const modalHtml = `
+        <div id="modal-sync-rapido-errores" class="modal" style="max-width:760px; width:94%; border-radius:12px;">
+            <div class="modal-content" style="padding:18px 20px;">
+                <h6 style="margin:0 0 8px 0; color:#991b1b; font-weight:800; display:flex; align-items:center; gap:8px;">
+                    <i class="material-icons" style="color:#dc2626;">error_outline</i>
+                    Errores al sincronizar desde Google Sheets
+                </h6>
+                <p style="margin:0 0 12px 0; font-size:0.82rem; color:#475569;">${escapeHtml(resumenTxt)}</p>
+                <div style="max-height:52vh; overflow-y:auto; border:1px solid #fecaca; border-radius:8px;">
+                    <table style="width:100%; border-collapse:collapse;">
+                        <thead>
+                            <tr style="background:#fef2f2; border-bottom:1px solid #fecaca;">
+                                <th style="padding:7px 8px; font-size:0.7rem; color:#991b1b; text-transform:uppercase; text-align:center;">#</th>
+                                <th style="padding:7px 8px; font-size:0.7rem; color:#991b1b; text-transform:uppercase;">Planilla</th>
+                                <th style="padding:7px 8px; font-size:0.7rem; color:#991b1b; text-transform:uppercase;">Etapa</th>
+                                <th style="padding:7px 8px; font-size:0.7rem; color:#991b1b; text-transform:uppercase;">Motivo y detalle</th>
+                            </tr>
+                        </thead>
+                        <tbody>${filas}</tbody>
+                    </table>
+                </div>
+            </div>
+            <div class="modal-footer" style="display:flex; justify-content:space-between; align-items:center; padding:10px 20px;">
+                <button id="btn-copiar-sync-rapido-errores" type="button" class="btn-flat waves-effect" style="font-weight:700; color:#334155;">
+                    <i class="material-icons left" style="font-size:17px;">content_copy</i>Copiar detalle
+                </button>
+                <button type="button" class="modal-close btn waves-effect waves-light red darken-2" style="font-weight:700;">Cerrar</button>
+            </div>
+        </div>`;
+
+    document.body.insertAdjacentHTML('beforeend', modalHtml);
+    const modalEl = document.getElementById('modal-sync-rapido-errores');
+    const btnCopiar = document.getElementById('btn-copiar-sync-rapido-errores');
+    if (btnCopiar) {
+        btnCopiar.addEventListener('click', async () => {
+            const texto = lista.map((e, i) =>
+                `${i + 1}. ${e.nombre || 'Sin nombre'} | Etapa: ${e.etapa || 'Sincronización'} | Motivo: ${e.motivo || ''}${e.detalleTecnico && e.detalleTecnico !== e.motivo ? ` | Detalle: ${e.detalleTecnico}` : ''}`
+            ).join('\n');
+            try {
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    await navigator.clipboard.writeText(texto);
+                } else {
+                    const ta = document.createElement('textarea');
+                    ta.value = texto;
+                    ta.style.position = 'fixed';
+                    ta.style.opacity = '0';
+                    document.body.appendChild(ta);
+                    ta.select();
+                    document.execCommand('copy');
+                    ta.remove();
+                }
+                M.toast({ html: `📋 Detalle copiado al portapapeles.`, classes: 'teal darken-2' });
+            } catch (errCopy) {
+                M.toast({ html: 'No se pudo copiar: ' + errCopy.message, classes: 'red darken-3' });
+            }
+        });
+    }
+    const inst = M.Modal.init(modalEl);
+    inst.open();
+}
 
 // Función rápida para sincronizar con 1 clic la planilla actualmente abierta en pantalla
 window.sincronizarPlanillaActualRapido = async function() {
@@ -3695,19 +4139,20 @@ window.sincronizarPlanillaActualRapido = async function() {
 
     try {
         const client = window.supabaseClient;
+        if (!client) throw crearErrorSyncEtapa('Conexión Supabase', 'Cliente Supabase no disponible.');
         const { data: todasPlanillas, error: errPl } = await client
             .from('planillas')
             .select('id, nombre, spreadsheet_id, activo')
             .eq('activo', true);
 
-        if (errPl) throw new Error(errPl.message);
+        if (errPl) throw crearErrorSyncEtapa('Catálogo de planillas (Supabase)', errPl.message);
 
         const principal = (todasPlanillas || []).find(p =>
             (idActual && (p.spreadsheet_id === idActual || String(p.id) === idActual)) ||
             (nombreActual && p.nombre.trim().toUpperCase() === nombreActual.toUpperCase())
         );
 
-        if (!principal) throw new Error(`No se halló la planilla "${nombreActual}" en Supabase.`);
+        if (!principal) throw crearErrorSyncEtapa('Validación de planilla', `No se halló la planilla "${nombreActual}" en Supabase.`);
 
         const aSincronizar = [principal];
         const infoPrin = parsePlanillaInfoSync(principal.nombre);
@@ -3719,15 +4164,52 @@ window.sincronizarPlanillaActualRapido = async function() {
             aSincronizar.push(...especiales);
         }
 
+        let exitosasRapido = 0;
+        const erroresRapido = [];
+
         for (const pl of aSincronizar) {
-            await sincronizarCursoIndividualDesdeSheets(pl, client);
+            try {
+                await sincronizarCursoIndividualDesdeSheets(pl, client);
+                exitosasRapido++;
+            } catch (errPlSync) {
+                const infoErr = clasificarErrorSyncSheets(errPlSync);
+                erroresRapido.push({
+                    planillaId: pl.id ?? null,
+                    spreadsheetId: pl.spreadsheet_id || '',
+                    nombre: pl.nombre,
+                    etapa: infoErr.etapa,
+                    motivo: infoErr.motivo,
+                    detalleTecnico: infoErr.detalleTecnico
+                });
+            }
         }
 
-        await recargarPlanillaAbiertaEnPantallaSiCorresponde();
-        M.toast({ html: `✅ Notas de "${principal.nombre}" sincronizadas desde Google Sheets.`, classes: 'green darken-2', displayLength: 4500 });
+        if (exitosasRapido > 0) {
+            await recargarPlanillaAbiertaEnPantallaSiCorresponde();
+        }
+
+        if (erroresRapido.length === 0) {
+            M.toast({ html: `✅ Notas de "${principal.nombre}" sincronizadas desde Google Sheets.`, classes: 'green darken-2', displayLength: 4500 });
+        } else {
+            M.toast({
+                html: `⚠️ Sincronización con ${erroresRapido.length} error(es) (${exitosasRapido}/${aSincronizar.length} OK).`,
+                classes: 'orange darken-4',
+                displayLength: 6000
+            });
+            mostrarModalErroresSyncRapido(erroresRapido, exitosasRapido, aSincronizar.length);
+        }
     } catch (err) {
         console.error('[SyncRapido] Error:', err);
-        M.toast({ html: '❌ Error al sincronizar planilla: ' + err.message, classes: 'red darken-3' });
+        const infoErr = clasificarErrorSyncSheets(err);
+        M.toast({ html: '❌ Error al sincronizar planilla: ' + infoErr.motivo, classes: 'red darken-3', displayLength: 6000 });
+        mostrarModalErroresSyncRapido([{
+            planillaId: null,
+            spreadsheetId: idActual || '',
+            nombre: nombreActual || 'Planilla actual',
+            etapa: infoErr.etapa,
+            motivo: infoErr.motivo,
+            detalleTecnico: infoErr.detalleTecnico
+        }], 0, 1);
     } finally {
         if (btnRapido) {
             btnRapido.disabled = false;

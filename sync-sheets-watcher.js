@@ -79,8 +79,20 @@ async function obtenerUltimoEstadoSyncDesdeSupabase() {
   }
 }
 
-async function registrarResultadoSyncEnAuditoria({ fechaIso, exitosa, exitosas, fallidas, totalDetectadas, origen, detalle }) {
+async function registrarResultadoSyncEnAuditoria({ fechaIso, exitosa, exitosas, fallidas, totalDetectadas, origen, detalle, errores }) {
   try {
+    const erroresLimpios = Array.isArray(errores)
+      ? errores.slice(0, 100).map(e => ({
+          planillaId: e.planillaId ?? null,
+          spreadsheetId: String(e.spreadsheetId || ''),
+          nombre: String(e.nombre || 'Sin nombre').slice(0, 140),
+          etapa: String(e.etapa || 'Sincronización').slice(0, 80),
+          motivo: String(e.motivo || '').slice(0, 220),
+          detalleTecnico: String(e.detalleTecnico || '').slice(0, 300),
+          hora: String(e.hora || '')
+        }))
+      : [];
+
     await fetch(`${SUPABASE_AUDITORIA_URL}/rest/v1/auditoria`, {
       method: 'POST',
       headers: {
@@ -102,13 +114,59 @@ async function registrarResultadoSyncEnAuditoria({ fechaIso, exitosa, exitosas, 
           fallidas: Number(fallidas || 0),
           totalDetectadas: Number(totalDetectadas || 0),
           origen: origen || 'AUTOMÁTICA (GitHub Actions)',
-          detalle: detalle || ''
+          detalle: detalle || '',
+          errores: erroresLimpios
         })
       })
     });
   } catch (e) {
     console.warn('⚠️ No se pudo registrar el estado de sincronización en Supabase:', e.message);
   }
+}
+
+function crearErrorSyncEtapa(stage, message) {
+  const err = new Error(message);
+  err.syncStage = stage;
+  return err;
+}
+
+function clasificarErrorSyncSheets(err, etapaPorDefecto = 'Sincronización') {
+  const etapa = (err && err.syncStage) || etapaPorDefecto;
+  const rawMsg = String((err && err.message) || err || 'Error desconocido').trim();
+  const detalleTecnico = rawMsg.length > 300 ? `${rawMsg.slice(0, 300)}…` : rawMsg;
+
+  let motivo = detalleTecnico || 'Error inesperado durante la sincronización';
+  if ((err && err.name === 'AbortError') || /abort|timeout|tiempo de espera/i.test(rawMsg)) {
+    motivo = 'Tiempo de espera agotado (>90s) esperando respuesta de Google Apps Script';
+  } else if (/HTTP 429|Too Many Requests|quota|cuota|Service invoked too many times|Rate Limit/i.test(rawMsg)) {
+    motivo = 'Límite de cuota o saturación temporal de Google Apps Script';
+  } else if (/HTTP 401|HTTP 403|Access denied|permission|permiso|unauthorized/i.test(rawMsg)) {
+    motivo = 'Sin permisos para acceder a la planilla en Google Drive';
+  } else if (/HTTP 404|not found|no encontrad|Document is missing|eliminad|trashed/i.test(rawMsg)) {
+    motivo = 'Planilla no encontrada o eliminada en Google Drive';
+  } else if (/HTTP 5\d\d|Service Unavailable|Bad Gateway|Internal Server Error/i.test(rawMsg)) {
+    motivo = 'Error temporal en los servidores de Google Apps Script (HTTP 5xx)';
+  } else if (/Respuesta no JSON|<!DOCTYPE|<html/i.test(rawMsg)) {
+    motivo = 'Google Apps Script devolvió una página HTML en lugar de datos (posible saturación, cuota excedida o error temporal)';
+  } else if (/Failed to fetch|NetworkError|Load failed|ERR_NETWORK|fetch failed|ECONNRESET|ETIMEDOUT|ENOTFOUND/i.test(rawMsg)) {
+    motivo = 'Error de conexión de red al comunicarse con el servidor';
+  } else if (/no tiene spreadsheet_id/i.test(rawMsg)) {
+    motivo = 'La planilla no tiene spreadsheet_id configurado en Supabase';
+  } else if (/No se recibieron datos/i.test(rawMsg)) {
+    motivo = 'Google Sheets no devolvió datos para esta planilla';
+  } else if (/planilla_hojas/i.test(rawMsg)) {
+    motivo = 'Error al actualizar estructura de hojas en Supabase';
+  } else if (/Error actualizando alumnos/i.test(rawMsg)) {
+    motivo = 'Error al guardar alumnos en Supabase';
+  } else if (/Error actualizando matrículas/i.test(rawMsg)) {
+    motivo = 'Error al guardar matrículas en Supabase';
+  } else if (/Error guardando calificaciones/i.test(rawMsg)) {
+    motivo = 'Error al guardar calificaciones en Supabase';
+  } else if (/propagando notas especiales|Propagación|consolidando notas/i.test(rawMsg)) {
+    motivo = 'Error al consolidar notas de área especial en la planilla regular';
+  }
+
+  return { etapa, motivo, detalleTecnico };
 }
 
 // Helper para llamadas a Supabase PostgREST
@@ -142,21 +200,48 @@ async function invocarAppsScript(action, payload) {
   const nodos = [...APPS_SCRIPT_URLS].sort(() => Math.random() - 0.5);
   let ultimoError = null;
 
-  for (const url of nodos) {
+  for (let i = 0; i < nodos.length; i++) {
+    const url = nodos[i];
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 90000);
     try {
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ action, payload })
+        body: JSON.stringify({ action, payload }),
+        signal: controller.signal
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
+      clearTimeout(timer);
+      const text = await res.text();
+      if (!res.ok) {
+        const snippet = text.replace(/\s+/g, ' ').trim().slice(0, 160);
+        throw crearErrorSyncEtapa('Lectura Google Sheets', `HTTP ${res.status} en Google Apps Script${snippet ? ': ' + snippet : ''}`);
+      }
+      let data;
+      try {
+        data = JSON.parse(text);
+      } catch (eJson) {
+        throw crearErrorSyncEtapa('Lectura Google Sheets', `Respuesta no JSON de Apps Script (HTTP ${res.status}): ${text.replace(/\s+/g, ' ').slice(0, 160)}`);
+      }
+      if (data && data.status === 'error') {
+        throw crearErrorSyncEtapa('Lectura Google Sheets', data.message || 'Error devuelto por Google Apps Script');
+      }
       return data.data !== undefined ? data.data : data;
     } catch (err) {
-      ultimoError = err;
+      clearTimeout(timer);
+      if (err && err.name === 'AbortError') {
+        ultimoError = crearErrorSyncEtapa('Lectura Google Sheets', `Tiempo de espera agotado (>90s) en nodo ${i + 1}/${nodos.length}`);
+      } else {
+        if (err && !err.syncStage) err.syncStage = 'Lectura Google Sheets';
+        ultimoError = err;
+      }
     }
   }
-  throw new Error(`Fallo en todos los nodos de Apps Script (${action}): ${ultimoError?.message}`);
+  const errFinal = crearErrorSyncEtapa(
+    (ultimoError && ultimoError.syncStage) || 'Lectura Google Sheets',
+    `Fallo en todos los nodos de Apps Script (${action}): ${ultimoError?.message || 'Error desconocido'}`
+  );
+  throw errFinal;
 }
 
 // Cargar y guardar estado persistente
@@ -228,6 +313,10 @@ function normalizarFormatoCurso(data) {
 
 // Sincronizar un curso individual a Supabase (Batch Upsert ultra-rápido)
 async function sincronizarCursoASupabase(planilla, rawCursoData) {
+  if (!rawCursoData || rawCursoData.error) {
+    throw crearErrorSyncEtapa('Lectura Google Sheets', (rawCursoData && rawCursoData.error) || 'No se recibieron datos de Google Sheets');
+  }
+
   const cursoData = normalizarFormatoCurso(rawCursoData);
   const sheetOrder = cursoData.sheetOrder || Object.keys(cursoData.sheets || {});
   const sheets = cursoData.sheets || {};
@@ -250,11 +339,15 @@ async function sincronizarCursoASupabase(planilla, rawCursoData) {
     });
   }
   if (hojasMap.size > 0) {
-    await supabaseRest('planilla_hojas?on_conflict=planilla_id,nombre_hoja', {
-      method: 'POST',
-      prefer: 'resolution=merge-duplicates',
-      body: Array.from(hojasMap.values())
-    });
+    try {
+      await supabaseRest('planilla_hojas?on_conflict=planilla_id,nombre_hoja', {
+        method: 'POST',
+        prefer: 'resolution=merge-duplicates',
+        body: Array.from(hojasMap.values())
+      });
+    } catch (errHojas) {
+      throw crearErrorSyncEtapa('Estructura de hojas (Supabase)', `Error actualizando planilla_hojas en ${planilla.nombre}: ${errHojas.message}`);
+    }
   }
 
   // 2. Preparar lote de Alumnos, Matrícula y Calificaciones
@@ -267,7 +360,9 @@ async function sincronizarCursoASupabase(planilla, rawCursoData) {
     const dni = String(st.dni || '').trim();
     if (!dni) continue;
 
-    const datosPersonales = (st.datosHojas && st.datosHojas["DATOS"]) ? st.datosHojas["DATOS"] : {};
+    const tieneHojaDatos = Boolean(st.datosHojas && st.datosHojas["DATOS"]);
+    const hojaRef = (st.datosHojas && (st.datosHojas["DATOS"] || st.datosHojas["NOTAS_ÁREAS_ESPECIALES"] || Object.values(st.datosHojas)[0])) || {};
+    const datosPersonales = tieneHojaDatos ? st.datosHojas["DATOS"] : hojaRef;
     let apellido = String(datosPersonales["APELLIDO"] || '').trim();
     let nombre = String(datosPersonales["NOMBRE"] || '').trim();
 
@@ -280,13 +375,15 @@ async function sincronizarCursoASupabase(planilla, rawCursoData) {
     const sexo = String(datosPersonales["SEXO"] || '').trim();
     const fechaNac = String(datosPersonales["FECHA NACIMIENTO"] || datosPersonales["FECHA DE NACIMIENTO"] || datosPersonales["FECHA DE NAC"] || '').trim();
 
-    const ocultoVal = String(datosPersonales["OCULTO"] || '').toUpperCase().trim();
-    const estaOculto = (ocultoVal === 'SI' || ocultoVal === 'SÍ' || ocultoVal === 'TRUE');
+    const ocultoVal = String(datosPersonales["OCULTO"] ?? hojaRef["OCULTO"] ?? '').toUpperCase().trim();
+    let estaOculto = (ocultoVal === 'SI' || ocultoVal === 'SÍ' || ocultoVal === 'TRUE');
 
-    const activoVal = String(datosPersonales["ACTIVOS"] || datosPersonales["ESTADO"] || '').toUpperCase().trim();
-    const estaActivo = (activoVal === '' || activoVal === 'TRUE' || activoVal === 'VERDADERO' || activoVal === 'SI' || activoVal === 'SÍ' || activoVal === '1');
+    const activoVal = String(datosPersonales["ACTIVOS"] ?? datosPersonales["ESTADO"] ?? hojaRef["ACTIVOS"] ?? hojaRef["ESTADO"] ?? '').toUpperCase().trim();
+    const nroEnHoja = String(hojaRef["Nro."] ?? hojaRef["NRO."] ?? hojaRef["NRO"] ?? '').trim();
+    const inactivoPorNroVacioEspecial = !tieneHojaDatos && nroEnHoja === '' && (activoVal === '' || activoVal === 'FALSE' || activoVal === 'FALSO' || activoVal === 'NO' || activoVal === '0');
+    const estaActivo = !inactivoPorNroVacioEspecial && (activoVal === '' || activoVal === 'TRUE' || activoVal === 'VERDADERO' || activoVal === 'SI' || activoVal === 'SÍ' || activoVal === '1');
+    if (!estaActivo) estaOculto = true;
 
-    const tieneHojaDatos = Boolean(st.datosHojas && st.datosHojas["DATOS"]);
     const alumnoPayload = tieneHojaDatos
       ? {
           dni,
@@ -302,8 +399,6 @@ async function sincronizarCursoASupabase(planilla, rawCursoData) {
           dni,
           apellido: apellido || '',
           nombre: nombre || '',
-          activo: estaActivo,
-          oculto: estaOculto,
           updated_at: ahoraIso
         };
     alumnosMap.set(dni, alumnoPayload);
@@ -311,7 +406,7 @@ async function sincronizarCursoASupabase(planilla, rawCursoData) {
     matriculasMap.set(`${planilla.id}|${dni}`, {
       planilla_id: planilla.id,
       alumno_dni: dni,
-      numero_orden: orden++,
+      numero_orden: estaActivo ? (orden++) : 999,
       activo: estaActivo,
       oculto: estaOculto
     });
@@ -433,29 +528,41 @@ async function sincronizarCursoASupabase(planilla, rawCursoData) {
   }
 
   if (alumnosMap.size > 0) {
-    await supabaseRest('alumnos?on_conflict=dni', {
-      method: 'POST',
-      prefer: 'resolution=merge-duplicates',
-      body: Array.from(alumnosMap.values())
-    });
+    try {
+      await supabaseRest('alumnos?on_conflict=dni', {
+        method: 'POST',
+        prefer: 'resolution=merge-duplicates',
+        body: Array.from(alumnosMap.values())
+      });
+    } catch (errAl) {
+      throw crearErrorSyncEtapa('Guardado Alumnos (Supabase)', `Error actualizando alumnos en ${planilla.nombre}: ${errAl.message}`);
+    }
   }
 
   if (matriculasMap.size > 0) {
-    await supabaseRest('alumno_planillas?on_conflict=planilla_id,alumno_dni', {
-      method: 'POST',
-      prefer: 'resolution=merge-duplicates',
-      body: Array.from(matriculasMap.values())
-    });
+    try {
+      await supabaseRest('alumno_planillas?on_conflict=planilla_id,alumno_dni', {
+        method: 'POST',
+        prefer: 'resolution=merge-duplicates',
+        body: Array.from(matriculasMap.values())
+      });
+    } catch (errMat) {
+      throw crearErrorSyncEtapa('Guardado Matrículas (Supabase)', `Error actualizando matrículas en ${planilla.nombre}: ${errMat.message}`);
+    }
   }
 
   if (calificacionesMap.size > 0) {
     const califsArr = Array.from(calificacionesMap.values());
     for (let i = 0; i < califsArr.length; i += 250) {
-      await supabaseRest('calificaciones?on_conflict=planilla_id,alumno_dni,nombre_hoja', {
-        method: 'POST',
-        prefer: 'resolution=merge-duplicates',
-        body: califsArr.slice(i, i + 250)
-      });
+      try {
+        await supabaseRest('calificaciones?on_conflict=planilla_id,alumno_dni,nombre_hoja', {
+          method: 'POST',
+          prefer: 'resolution=merge-duplicates',
+          body: califsArr.slice(i, i + 250)
+        });
+      } catch (errCal) {
+        throw crearErrorSyncEtapa('Guardado Calificaciones (Supabase)', `Error guardando calificaciones en ${planilla.nombre}: ${errCal.message}`);
+      }
     }
   }
 
@@ -464,7 +571,8 @@ async function sincronizarCursoASupabase(planilla, rawCursoData) {
     try {
       await propagarNotasEspecialesDesdeWatcher(planilla, students);
     } catch (eProp) {
-      console.warn(`⚠️ Aviso propagando notas especiales de ${planilla.nombre}:`, eProp.message);
+      if (eProp && !eProp.syncStage) eProp.syncStage = 'Propagación Área Especial';
+      throw eProp;
     }
   }
 }
@@ -610,11 +718,15 @@ async function propagarNotasEspecialesDesdeWatcher(planillaEspecial, students) {
   }
 
   if (upserts.length > 0) {
-    await supabaseRest('calificaciones?on_conflict=planilla_id,alumno_dni,nombre_hoja', {
-      method: 'POST',
-      prefer: 'resolution=merge-duplicates',
-      body: upserts
-    });
+    try {
+      await supabaseRest('calificaciones?on_conflict=planilla_id,alumno_dni,nombre_hoja', {
+        method: 'POST',
+        prefer: 'resolution=merge-duplicates',
+        body: upserts
+      });
+    } catch (errPropUpsert) {
+      throw crearErrorSyncEtapa('Propagación Área Especial', `Error consolidando notas en ${regPlanilla.nombre}: ${errPropUpsert.message}`);
+    }
   }
 }
 
@@ -670,13 +782,14 @@ async function ejecutarCicloSincronizacion(estado) {
     console.log(`0 cambios detectados.`);
     estado.lastSyncIso = timestampInicio.toISOString();
     guardarEstado(estado);
-    return { actualizadas: 0, exitosas: 0, fallidas: 0, totalDetectadas: 0 };
+    return { actualizadas: 0, exitosas: 0, fallidas: 0, totalDetectadas: 0, errores: [] };
   }
 
   console.log(`⚡ ¡${planillasAActualizar.length} planilla(s) modificada(s) por docentes!`);
 
   let exitosas = 0;
   let fallidas = 0;
+  const errores = [];
   for (let i = 0; i < planillasAActualizar.length; i++) {
     const p = planillasAActualizar[i];
     process.stdout.write(`   [${i + 1}/${planillasAActualizar.length}] Descargando "${p.nombre}"... `);
@@ -695,14 +808,24 @@ async function ejecutarCicloSincronizacion(estado) {
       console.log(`✅ Sincronizado en Supabase (${(cursoData.students || []).length} alumnos).`);
     } catch (errSync) {
       fallidas++;
-      console.log(`❌ Error: ${errSync.message}`);
+      const infoErr = clasificarErrorSyncSheets(errSync);
+      errores.push({
+        planillaId: p.id ?? null,
+        spreadsheetId: p.spreadsheet_id || '',
+        nombre: p.nombre,
+        etapa: infoErr.etapa,
+        motivo: infoErr.motivo,
+        detalleTecnico: infoErr.detalleTecnico,
+        hora: new Date().toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+      });
+      console.log(`❌ [${infoErr.etapa}] ${infoErr.motivo} (${infoErr.detalleTecnico})`);
     }
   }
 
   estado.lastSyncIso = timestampInicio.toISOString();
   guardarEstado(estado);
   console.log(`✨ Ciclo completado. Total acumulado: ${estado.totalCursosSincronizados} cursos sincronizados.`);
-  return { actualizadas: exitosas, exitosas, fallidas, totalDetectadas: planillasAActualizar.length };
+  return { actualizadas: exitosas, exitosas, fallidas, totalDetectadas: planillasAActualizar.length, errores };
 }
 
 // Punto de entrada CLI
@@ -780,6 +903,7 @@ async function main() {
     let completadas = 0;
     let exitosas = 0;
     let fallidas = 0;
+    const erroresAll = [];
     const CONCURRENCIA = 6;
 
     for (let i = 0; i < validas.length; i += CONCURRENCIA) {
@@ -800,7 +924,14 @@ async function main() {
         } catch (err) {
           fallidas++;
           completadas++;
-          console.warn(`❌ [${completadas}/${validas.length}] ${p.nombre}: ${err.message}`);
+          const infoErr = clasificarErrorSyncSheets(err);
+          erroresAll.push({
+            planillaId: p.id ?? null,
+            spreadsheetId: p.spreadsheet_id || '',
+            nombre: p.nombre,
+            ...infoErr
+          });
+          console.warn(`❌ [${completadas}/${validas.length}] ${p.nombre} [${infoErr.etapa}]: ${infoErr.motivo} (${infoErr.detalleTecnico})`);
         }
       }));
       estado.lastSyncIso = new Date().toISOString();
@@ -808,6 +939,12 @@ async function main() {
     }
 
     console.log(`\n🏁 Sincronización masiva finalizada: ${exitosas} exitosas, ${fallidas} fallidas de ${validas.length}.`);
+    if (erroresAll.length > 0) {
+      console.log('\n📋 Resumen de errores:');
+      erroresAll.forEach((e, idx) => {
+        console.log(`   ${idx + 1}. ${e.nombre} [${e.etapa}] ➔ ${e.motivo}`);
+      });
+    }
     return;
   }
 
@@ -822,7 +959,7 @@ async function main() {
       }
     }
     try {
-      const resumen = await ejecutarCicloSincronizacion(estado) || { exitosas: 0, fallidas: 0, totalDetectadas: 0 };
+      const resumen = await ejecutarCicloSincronizacion(estado) || { exitosas: 0, fallidas: 0, totalDetectadas: 0, errores: [] };
       const exitosa = (resumen.fallidas || 0) === 0;
       await registrarResultadoSyncEnAuditoria({
         fechaIso: estado.lastSyncIso || new Date().toISOString(),
@@ -833,10 +970,12 @@ async function main() {
         origen,
         detalle: exitosa
           ? `Sincronización completada (${resumen.exitosas || 0} planillas actualizadas)`
-          : `Completada con ${resumen.fallidas} error(es)`
+          : `Completada con ${resumen.fallidas} error(es)`,
+        errores: resumen.errores || []
       });
       if (!exitosa) process.exitCode = 1;
     } catch (errOnce) {
+      const infoOnce = clasificarErrorSyncSheets(errOnce, 'Ejecución automática');
       await registrarResultadoSyncEnAuditoria({
         fechaIso: new Date().toISOString(),
         exitosa: false,
@@ -844,7 +983,16 @@ async function main() {
         fallidas: 1,
         totalDetectadas: 0,
         origen,
-        detalle: errOnce.message
+        detalle: infoOnce.motivo,
+        errores: [{
+          planillaId: null,
+          spreadsheetId: '',
+          nombre: 'Error general',
+          etapa: infoOnce.etapa,
+          motivo: infoOnce.motivo,
+          detalleTecnico: infoOnce.detalleTecnico,
+          hora: new Date().toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+        }]
       });
       throw errOnce;
     }
