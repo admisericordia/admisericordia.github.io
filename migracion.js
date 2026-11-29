@@ -39,7 +39,7 @@ function iniciarModuloMigracion(modoInicial) {
     modoInicial = modoInicial || 'cuatrimestre';
 
     const modalExistente = document.getElementById('modal-migracion');
-    if (modalExistente && document.getElementById('panel-modo-pase-grado') && document.getElementById('sync-alcance-select') && document.getElementById('panel-modo-ciclo-2027') && document.getElementById('sync-errores-panel')) {
+    if (modalExistente && document.getElementById('panel-modo-pase-grado') && document.getElementById('sync-alcance-select') && document.getElementById('panel-modo-ciclo-2027') && document.getElementById('sync-errores-panel') && document.getElementById('btn-c2027-corregir-grados')) {
         const inst = M.Modal.getInstance(modalExistente) || M.Modal.init(modalExistente);
         inst.open();
         if (typeof window.cambiarModoMigracionPrincipal === 'function') {
@@ -533,6 +533,8 @@ function iniciarModuloMigracion(modoInicial) {
                                 <select id="c2027-filtro-estado" class="browser-default" style="height:32px; font-size:0.78rem; font-weight:600; border:1px solid #94a3b8; border-radius:6px; padding:0 6px; background:#fff; width:100%;">
                                     <option value="TODOS" selected>📋 Todos (Inscriptos + No Inscriptos + 6º)</option>
                                     <option value="INSCRIPTO_PORTAL">🟢 Solo Inscriptos en Portal (1º y 2º Ciclo)</option>
+                                    <option value="ERROR_GRADO_2027">⚠️ Con Error de Grado (2026 = 2027 o inconsistente)</option>
+                                    <option value="CORREGIDOS_AUTO">🛠️ Grados Corregidos Automáticamente</option>
                                     <option value="NO_INSCRIPTO_2026">🟠 Solo Alumnos 2026 NO Inscriptos en Portal</option>
                                     <option value="EGRESADO_6TO">🗑️ Solo Egresados 6º Grado 2026 (A borrar)</option>
                                 </select>
@@ -582,12 +584,18 @@ function iniciarModuloMigracion(modoInicial) {
                                     <span style="padding-left:24px;">3. Limpiar notas 2026 de planillas tras archivar</span>
                                 </label>
                             </div>
-                            <div style="display:flex; gap:6px; align-items:center;">
+                            <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
                                 <button type="button" id="btn-c2027-incluir-no-inscriptos" class="btn-flat waves-effect" style="background:#fef3c7; color:#92400e; border:1px solid #fde68a; font-size:0.7rem; font-weight:700; height:26px; line-height:24px; padding:0 8px; border-radius:6px;">
                                     Incluir No Inscriptos en 2027
                                 </button>
                                 <button type="button" id="btn-c2027-excluir-no-inscriptos" class="btn-flat waves-effect" style="background:#f1f5f9; color:#475569; border:1px solid #cbd5e1; font-size:0.7rem; font-weight:700; height:26px; line-height:24px; padding:0 8px; border-radius:6px;">
                                     Dejar No Inscriptos Inactivos
+                                </button>
+                                <button type="button" id="btn-c2027-corregir-grados" class="btn-flat waves-effect" style="background:#fff7ed; color:#c2410c; border:1px solid #fb923c; font-size:0.7rem; font-weight:700; height:26px; line-height:24px; padding:0 8px; border-radius:6px;" title="Corrige en pantalla a los alumnos de 1° a 5° (2026) que cargaron el mismo o menor grado en 2027, asignándoles su grado siguiente (grado 2026 + 1)">
+                                    🛠️ Corregir Grados 2027 (<span id="c2027-btn-corregir-count">0</span>)
+                                </button>
+                                <button type="button" id="btn-c2027-deshacer-grados" class="btn-flat waves-effect" style="display:none; background:#f8fafc; color:#334155; border:1px solid #94a3b8; font-size:0.7rem; font-weight:700; height:26px; line-height:24px; padding:0 8px; border-radius:6px;">
+                                    ↩️ Deshacer Corrección
                                 </button>
                             </div>
                         </div>
@@ -602,6 +610,7 @@ function iniciarModuloMigracion(modoInicial) {
                                 <span class="stat-chip promovidos">Nuevos / Jardín: <b id="c2027-stat-nuevos">0</b></span>
                                 <span class="stat-chip coloquio">2026 No Inscriptos: <b id="c2027-stat-no-inscriptos">0</b></span>
                                 <span class="stat-chip repitentes">6º Grado 2026 a Borrar: <b id="c2027-stat-egresados">0</b></span>
+                                <span id="c2027-chip-errores-grado" class="stat-chip" style="background:#ffedd5; color:#c2410c; border:1px solid #fdba74; cursor:pointer;" title="Clic para filtrar alumnos con error o inconsistencia de grado en 2027">⚠️ Errores Grado 2027: <b id="c2027-stat-errores-grado">0</b></span>
                             </div>
                             <span id="c2027-stat-mostrando" style="font-size:0.73rem; font-weight:700; color:#475569;"></span>
                         </div>
@@ -1918,6 +1927,60 @@ function iniciarModuloMigracion(modoInicial) {
         consola2027Content.scrollTop = consola2027Content.scrollHeight;
     }
 
+    function evaluarConsistenciaGrado2027(c) {
+        if (!c || c.categoria !== 'INSCRIPTO_PORTAL' || c.accion2027 !== 'CARGAR_2027' || c.grado2026 == null) {
+            return { tipo: 'OK', corregible: false, gradoEsperado: null, label: '' };
+        }
+        const g26 = Number(c.grado2026);
+        const g27 = Number(c.targetGrado);
+        if (g26 >= 1 && g26 <= 5) {
+            if (g27 === g26) {
+                return {
+                    tipo: 'MISMO_GRADO',
+                    corregible: true,
+                    gradoEsperado: g26 + 1,
+                    label: `Repitió el mismo grado que en 2026 (${g26}°). Corresponde ${g26 + 1}°`
+                };
+            }
+            if (g27 < g26) {
+                return {
+                    tipo: 'GRADO_INFERIOR',
+                    corregible: true,
+                    gradoEsperado: g26 + 1,
+                    label: `Grado 2027 (${g27}°) inferior al cursado en 2026 (${g26}°). Corresponde ${g26 + 1}°`
+                };
+            }
+            if (g27 > g26 + 1) {
+                return {
+                    tipo: 'GRADO_SALTADO',
+                    corregible: false,
+                    gradoEsperado: g26 + 1,
+                    label: `Saltó grado: cursó ${g26}° en 2026 y figura en ${g27}° (esperado ${g26 + 1}°)`
+                };
+            }
+            return { tipo: 'OK', corregible: false, gradoEsperado: g26 + 1, label: '' };
+        }
+        if (g26 === 6) {
+            return {
+                tipo: 'EGRESADO_REINSCRIPTO',
+                corregible: false,
+                gradoEsperado: null,
+                label: 'Cursó 6° en 2026 y volvió a inscribirse en el portal (verificar si egresó o repite 6°)'
+            };
+        }
+        return { tipo: 'OK', corregible: false, gradoEsperado: null, label: '' };
+    }
+
+    function ordenarCandidatos2027(lista) {
+        const pesoCat = { 'INSCRIPTO_PORTAL': 1, 'NO_INSCRIPTO_2026': 2, 'EGRESADO_6TO': 3 };
+        return lista.sort((a, b) => {
+            if (pesoCat[a.categoria] !== pesoCat[b.categoria]) return pesoCat[a.categoria] - pesoCat[b.categoria];
+            if (a.targetGrado !== b.targetGrado) return (a.targetGrado || 9) - (b.targetGrado || 9);
+            if (a.targetSeccion !== b.targetSeccion) return String(a.targetSeccion || '').localeCompare(String(b.targetSeccion || ''));
+            return compararAlumnosParaNuevoOrden(a, b);
+        });
+    }
+
     function mapearFichaInscriptoADatosHoja(studentData, dni, apellido, nombre, sexo, fechaNac, targetGrado, targetSeccion) {
         const sd = (studentData && typeof studentData === 'object') ? studentData : {};
         const datos = {
@@ -2163,6 +2226,8 @@ function iniciarModuloMigracion(modoInicial) {
                     resumenFamilia: [progA ? 'Prog.A' : '', progB ? 'Prog.B' : '', aux1 ? 'Aux.' : ''].filter(Boolean).join(' + ') || 'Completa',
                     accion2027: 'CARGAR_2027',
                     targetGrado: grado2027,
+                    gradoPortalOriginal: grado2027,
+                    gradoCorregidoAuto: false,
                     targetSeccion: seccion2027,
                     seleccionado: true
                 });
@@ -2202,6 +2267,8 @@ function iniciarModuloMigracion(modoInicial) {
                         resumenFamilia: 'Egresa de 6°',
                         accion2027: 'BORRAR_EGRESADO_6TO',
                         targetGrado: 6,
+                        gradoPortalOriginal: null,
+                        gradoCorregidoAuto: false,
                         targetSeccion: seccion26,
                         seleccionado: true
                     });
@@ -2227,6 +2294,8 @@ function iniciarModuloMigracion(modoInicial) {
                         resumenFamilia: 'Sin ficha portal 2027',
                         accion2027: 'INACTIVO_2027', // Por defecto inactivo, el admin puede elegir incluirlo con 1 clic
                         targetGrado: gradoSugerido,
+                        gradoPortalOriginal: null,
+                        gradoCorregidoAuto: false,
                         targetSeccion: seccion26,
                         seleccionado: true
                     });
@@ -2234,13 +2303,7 @@ function iniciarModuloMigracion(modoInicial) {
             }
 
             // Ordenar: Primero Inscriptos en Portal (por grado y sección 2027), luego No Inscriptos 2026, luego Egresados 6º
-            const pesoCat = { 'INSCRIPTO_PORTAL': 1, 'NO_INSCRIPTO_2026': 2, 'EGRESADO_6TO': 3 };
-            candidatos.sort((a, b) => {
-                if (pesoCat[a.categoria] !== pesoCat[b.categoria]) return pesoCat[a.categoria] - pesoCat[b.categoria];
-                if (a.targetGrado !== b.targetGrado) return (a.targetGrado || 9) - (b.targetGrado || 9);
-                if (a.targetSeccion !== b.targetSeccion) return String(a.targetSeccion || '').localeCompare(String(b.targetSeccion || ''));
-                return compararAlumnosParaNuevoOrden(a, b);
-            });
+            ordenarCandidatos2027(candidatos);
 
             listaCandidatos2027 = candidatos;
             actualizarKPIsCiclo2027(respEdge.fuentes);
@@ -2269,17 +2332,45 @@ function iniciarModuloMigracion(modoInicial) {
         const cantNoInsc = listaCandidatos2027.filter(c => c.categoria === 'NO_INSCRIPTO_2026').length;
         const cantEgresados = listaCandidatos2027.filter(c => c.accion2027 === 'BORRAR_EGRESADO_6TO').length;
 
+        let cantErroresCorregibles = 0;
+        let cantErroresTotales = 0;
+        let cantCorregidosAuto = 0;
+        listaCandidatos2027.forEach(c => {
+            const ev = evaluarConsistenciaGrado2027(c);
+            if (ev.corregible) cantErroresCorregibles++;
+            if (ev.tipo !== 'OK') cantErroresTotales++;
+            if (c.gradoCorregidoAuto) cantCorregidosAuto++;
+        });
+
         const el1 = document.getElementById('c2027-stat-1ciclo');
         const el2 = document.getElementById('c2027-stat-2ciclo');
         const elN = document.getElementById('c2027-stat-nuevos');
         const elNI = document.getElementById('c2027-stat-no-inscriptos');
         const elEg = document.getElementById('c2027-stat-egresados');
+        const elErr = document.getElementById('c2027-stat-errores-grado');
+        const chipErr = document.getElementById('c2027-chip-errores-grado');
+        const elBtnCount = document.getElementById('c2027-btn-corregir-count');
+        const btnDeshacer = document.getElementById('btn-c2027-deshacer-grados');
 
         if (el1) el1.textContent = String(cant1Ciclo);
         if (el2) el2.textContent = String(cant2Ciclo);
         if (elN) elN.textContent = String(cantNuevos);
         if (elNI) elNI.textContent = String(cantNoInsc);
         if (elEg) elEg.textContent = String(cantEgresados);
+        if (elErr) elErr.textContent = String(cantErroresTotales);
+        if (chipErr) {
+            if (cantErroresTotales === 0) {
+                chipErr.style.background = '#dcfce7';
+                chipErr.style.color = '#15803d';
+                chipErr.style.borderColor = '#bbf7d0';
+            } else {
+                chipErr.style.background = '#ffedd5';
+                chipErr.style.color = '#c2410c';
+                chipErr.style.borderColor = '#fdba74';
+            }
+        }
+        if (elBtnCount) elBtnCount.textContent = String(cantErroresCorregibles);
+        if (btnDeshacer) btnDeshacer.style.display = cantCorregidosAuto > 0 ? 'inline-flex' : 'none';
     }
 
     function obtenerCandidatosFiltrados2027() {
@@ -2289,7 +2380,13 @@ function iniciarModuloMigracion(modoInicial) {
         const txt = normalizarTextoPase(filtroTexto2027 ? filtroTexto2027.value : '');
 
         return listaCandidatos2027.filter(c => {
-            if (est !== 'TODOS' && c.categoria !== est) return false;
+            if (est === 'ERROR_GRADO_2027') {
+                if (evaluarConsistenciaGrado2027(c).tipo === 'OK') return false;
+            } else if (est === 'CORREGIDOS_AUTO') {
+                if (!c.gradoCorregidoAuto) return false;
+            } else if (est !== 'TODOS' && c.categoria !== est) {
+                return false;
+            }
             if (gra === 'EGRESADO') {
                 if (c.categoria !== 'EGRESADO_6TO') return false;
             } else if (gra !== 'TODOS') {
@@ -2311,9 +2408,12 @@ function iniciarModuloMigracion(modoInicial) {
             return;
         }
         const sd = cand.studentData;
+        const notaCorreccion = (cand.gradoCorregidoAuto && cand.gradoPortalOriginal != null)
+            ? ` (corregido desde ${cand.gradoPortalOriginal}° en portal)`
+            : '';
         const lineas = [
             `ALUMNO: ${cand.apellido}, ${cand.nombre} (DNI: ${cand.dni})`,
-            `Curso Inscripto 2027: ${cand.targetGrado}° "${cand.targetSeccion}" | Sexo: ${cand.sexo}`,
+            `Curso Inscripto 2027: ${cand.targetGrado}° "${cand.targetSeccion}"${notaCorreccion} | Sexo: ${cand.sexo}`,
             `Fecha Nac.: ${sd['fecha de nacimiento'] || '-'} | Lugar Nac.: ${sd['lugar de nacimiento'] || '-'}`,
             `Domicilio: ${sd.domicilio || '-'}`,
             `Bautismo: ${sd['lugar de bautismo'] || '-'} (${sd['fecha de bautismo'] || '-'})`,
@@ -2372,8 +2472,35 @@ function iniciarModuloMigracion(modoInicial) {
                 ? `<button type="button" class="btn-flat waves-effect" onclick="window.verFichaInscriptoPortal2027('${escapeHtml(c.dni)}')" style="font-size:0.7rem; font-weight:700; color:#0369a1; background:#e0f2fe; padding:0 8px; height:24px; line-height:24px; border-radius:4px;">Ver Ficha (${escapeHtml(c.resumenFamilia)})</button>`
                 : `<span style="font-size:0.7rem; color:#94a3b8;">${escapeHtml(c.resumenFamilia)}</span>`;
 
+            const evalGrado = evaluarConsistenciaGrado2027(c);
+            let rowBgStyle = '';
+            let selectGradoStyle = 'width:48px;';
+            let badgeGradoHtml = '';
+
+            if (evalGrado.corregible) {
+                rowBgStyle = 'background:#fff7ed;';
+                selectGradoStyle = 'width:48px; border-color:#f97316; background:#ffedd5; color:#9a3412;';
+                const tagCorto = evalGrado.tipo === 'MISMO_GRADO'
+                    ? `⚠️ = 2026 (corresp. ${evalGrado.gradoEsperado}°)`
+                    : `⚠️ &lt; 2026 (corresp. ${evalGrado.gradoEsperado}°)`;
+                badgeGradoHtml = `<div title="${escapeHtml(evalGrado.label)}" style="margin-top:2px; font-size:0.65rem; font-weight:800; color:#c2410c; line-height:1.15;">${tagCorto}</div>`;
+            } else if (evalGrado.tipo === 'EGRESADO_REINSCRIPTO') {
+                rowBgStyle = 'background:#fef2f2;';
+                selectGradoStyle = 'width:48px; border-color:#ef4444; background:#fee2e2; color:#991b1b;';
+                badgeGradoHtml = `<div title="${escapeHtml(evalGrado.label)}" style="margin-top:2px; font-size:0.65rem; font-weight:800; color:#b91c1c; line-height:1.15;">⚠️ Cursó 6° en 2026</div>`;
+            } else if (evalGrado.tipo === 'GRADO_SALTADO') {
+                rowBgStyle = 'background:#fefce8;';
+                selectGradoStyle = 'width:48px; border-color:#eab308; background:#fef9c3; color:#854d0e;';
+                badgeGradoHtml = `<div title="${escapeHtml(evalGrado.label)}" style="margin-top:2px; font-size:0.65rem; font-weight:800; color:#a16207; line-height:1.15;">⚠️ Saltó (esp. ${evalGrado.gradoEsperado}°)</div>`;
+            } else if (c.gradoCorregidoAuto) {
+                rowBgStyle = 'background:#f0fdfa;';
+                selectGradoStyle = 'width:48px; border-color:#0d9488; background:#ccfbf1; color:#115e59;';
+                const origTxt = c.gradoPortalOriginal != null ? `${c.gradoPortalOriginal}°` : '?';
+                badgeGradoHtml = `<div title="Grado corregido en pantalla desde ${origTxt} (portal) a ${c.targetGrado}°" style="margin-top:2px; font-size:0.65rem; font-weight:800; color:#0f766e; line-height:1.15;">✔ Corregido (portal: ${origTxt})</div>`;
+            }
+
             return `
-                <tr data-dni="${escapeHtml(c.dni)}">
+                <tr data-dni="${escapeHtml(c.dni)}" style="${rowBgStyle}">
                     <td style="text-align:center;">
                         <label><input type="checkbox" class="c2027-chk-row filled-in" data-dni="${escapeHtml(c.dni)}" ${c.seleccionado ? 'checked="checked"' : ''} /><span></span></label>
                     </td>
@@ -2394,13 +2521,14 @@ function iniciarModuloMigracion(modoInicial) {
                     </td>
                     <td style="text-align:center;">
                         <div style="display:flex; gap:3px; justify-content:center;">
-                            <select class="select-seccion-pase c2027-sel-grado" data-dni="${escapeHtml(c.dni)}" style="width:48px;">
+                            <select class="select-seccion-pase c2027-sel-grado" data-dni="${escapeHtml(c.dni)}" style="${selectGradoStyle}">
                                 ${[1,2,3,4,5,6].map(g => `<option value="${g}" ${Number(c.targetGrado) === g ? 'selected' : ''}>${g}°</option>`).join('')}
                             </select>
                             <select class="select-seccion-pase c2027-sel-seccion" data-dni="${escapeHtml(c.dni)}" style="width:48px;">
                                 ${['A','B','C','D','E','F','G','H','I','J','K','L'].map(s => `<option value="${s}" ${c.targetSeccion === s ? 'selected' : ''}>${s}</option>`).join('')}
                             </select>
                         </div>
+                        ${badgeGradoHtml}
                     </td>
                 </tr>
             `;
@@ -2421,13 +2549,19 @@ function iniciarModuloMigracion(modoInicial) {
                 if (cand) {
                     cand.accion2027 = e.target.value;
                     actualizarKPIsCiclo2027();
+                    renderTablaComparativa2027();
                 }
             });
         });
         tabla2027Body.querySelectorAll('.c2027-sel-grado').forEach(sel => {
             sel.addEventListener('change', (e) => {
                 const cand = listaCandidatos2027.find(x => x.dni === e.target.dataset.dni);
-                if (cand) cand.targetGrado = Number(e.target.value);
+                if (cand) {
+                    cand.targetGrado = Number(e.target.value);
+                    cand.gradoCorregidoAuto = false;
+                    actualizarKPIsCiclo2027();
+                    renderTablaComparativa2027();
+                }
             });
         });
         tabla2027Body.querySelectorAll('.c2027-sel-seccion').forEach(sel => {
@@ -2478,6 +2612,98 @@ function iniciarModuloMigracion(modoInicial) {
         renderTablaComparativa2027();
         actualizarKPIsCiclo2027();
         M.toast({ html: `⚪ Se marcaron ${mod} alumnos no inscriptos para quedar inactivos en 2027 (solo se cargarán los inscriptos en portal).`, classes: 'blue-grey darken-2' });
+    });
+
+    document.getElementById('c2027-chip-errores-grado')?.addEventListener('click', () => {
+        if (filtroEstado2027) filtroEstado2027.value = 'ERROR_GRADO_2027';
+        if (filtroGrado2027) filtroGrado2027.value = 'TODOS';
+        if (filtroSeccion2027) filtroSeccion2027.value = 'TODAS';
+        renderTablaComparativa2027();
+    });
+
+    document.getElementById('btn-c2027-corregir-grados')?.addEventListener('click', () => {
+        if (listaCandidatos2027.length === 0) {
+            M.toast({ html: 'Primero presiona "Consultar Portales 2027 y Padrón 2026".', classes: 'orange darken-3' });
+            return;
+        }
+
+        const corregidos = [];
+        const egresados6toReinscriptos = [];
+        const saltados = [];
+        const desglosePorTransicion = new Map();
+        let cantMismoGrado = 0;
+        let cantGradoInferior = 0;
+
+        listaCandidatos2027.forEach(c => {
+            const ev = evaluarConsistenciaGrado2027(c);
+            if (ev.corregible && ev.gradoEsperado != null) {
+                const gradoAnterior = Number(c.targetGrado);
+                if (ev.tipo === 'MISMO_GRADO') cantMismoGrado++;
+                else if (ev.tipo === 'GRADO_INFERIOR') cantGradoInferior++;
+                if (c.gradoPortalOriginal == null) c.gradoPortalOriginal = gradoAnterior;
+                c.targetGrado = ev.gradoEsperado;
+                c.gradoCorregidoAuto = true;
+                corregidos.push(c);
+                const clave = `${gradoAnterior}° ➔ ${ev.gradoEsperado}°`;
+                desglosePorTransicion.set(clave, (desglosePorTransicion.get(clave) || 0) + 1);
+            } else if (ev.tipo === 'EGRESADO_REINSCRIPTO') {
+                egresados6toReinscriptos.push(c);
+            } else if (ev.tipo === 'GRADO_SALTADO') {
+                saltados.push(c);
+            }
+        });
+
+        if (corregidos.length === 0) {
+            const extraAviso = [];
+            if (egresados6toReinscriptos.length > 0) extraAviso.push(`${egresados6toReinscriptos.length} de 6° 2026 reinscriptos`);
+            if (saltados.length > 0) extraAviso.push(`${saltados.length} con grado saltado`);
+            const msgExtra = extraAviso.length > 0 ? ` Quedan ${extraAviso.join(' y ')} para revisión manual.` : '';
+            M.toast({ html: `✔ No hay errores de grado corregibles (1° a 5° 2026).${msgExtra}`, classes: 'teal darken-2', displayLength: 4500 });
+            return;
+        }
+
+        ordenarCandidatos2027(listaCandidatos2027);
+        actualizarKPIsCiclo2027();
+        renderTablaComparativa2027();
+
+        if (consola2027Content) {
+            logConsola2027(`🛠️ CORRECCIÓN EN PANTALLA: Se corrigió el grado 2027 de ${corregidos.length} alumno(s) (sin guardar aún en BD hasta aplicar apertura).`);
+            logConsola2027(`   • Mismo grado que en 2026: ${cantMismoGrado} | Grado inferior al de 2026: ${cantGradoInferior}`);
+            const resumenTrans = Array.from(desglosePorTransicion.entries())
+                .sort((a, b) => a[0].localeCompare(b[0]))
+                .map(([k, v]) => `${k} (${v})`)
+                .join(' | ');
+            if (resumenTrans) logConsola2027(`   • Detalle: ${resumenTrans}`);
+            if (egresados6toReinscriptos.length > 0) {
+                logConsola2027(`   ⚠️ ATENCIÓN MANUAL: ${egresados6toReinscriptos.length} alumno(s) que cursaron 6° en 2026 volvieron a inscribirse en el portal. Revisa si egresaron ("Borrar Egresado 6°") o repiten 6°.`);
+            }
+            if (saltados.length > 0) {
+                logConsola2027(`   ⚠️ ATENCIÓN MANUAL: ${saltados.length} alumno(s) saltaron más de un grado respecto a 2026 (verificar manualmente).`);
+            }
+            logConsola2027(`   ℹ️ Si alguno de los alumnos corregidos realmente repite su grado 2026, puedes ajustarlo manualmente en su fila antes de aplicar.`);
+        }
+
+        M.toast({
+            html: `🛠️ Se corrigieron ${corregidos.length} grado(s) en pantalla al curso siguiente 2027.`,
+            classes: 'orange darken-3',
+            displayLength: 5000
+        });
+    });
+
+    document.getElementById('btn-c2027-deshacer-grados')?.addEventListener('click', () => {
+        let restaurados = 0;
+        listaCandidatos2027.forEach(c => {
+            if (c.gradoCorregidoAuto && c.gradoPortalOriginal != null) {
+                c.targetGrado = Number(c.gradoPortalOriginal);
+                c.gradoCorregidoAuto = false;
+                restaurados++;
+            }
+        });
+        if (restaurados === 0) return;
+        ordenarCandidatos2027(listaCandidatos2027);
+        actualizarKPIsCiclo2027();
+        renderTablaComparativa2027();
+        M.toast({ html: `↩️ Se restauró el grado original del portal en ${restaurados} alumno(s).`, classes: 'blue-grey darken-2' });
     });
 
     // Función que empaqueta y guarda el Historial 2026 completo (1° a 5° grado) en public.historial_ciclos_lectivos
@@ -2689,10 +2915,22 @@ function iniciarModuloMigracion(modoInicial) {
         const aCargar = seleccionados.filter(c => c.accion2027 === 'CARGAR_2027');
         const aInactivar = seleccionados.filter(c => c.accion2027 === 'INACTIVO_2027');
         const aBorrar6to = seleccionados.filter(c => c.accion2027 === 'BORRAR_EGRESADO_6TO');
+        const cantAutoCorregidos = aCargar.filter(c => c.gradoCorregidoAuto).length;
+        const cantPendientesCorregibles = aCargar.filter(c => evaluarConsistenciaGrado2027(c).corregible).length;
+        const cant6toReinscriptos = aCargar.filter(c => evaluarConsistenciaGrado2027(c).tipo === 'EGRESADO_REINSCRIPTO').length;
 
         logConsola2027(`• Alumnos que se cargarán activos en su Grado 2027: ${aCargar.length}`);
         logConsola2027(`• Alumnos 2026 no inscriptos que quedarán inactivos: ${aInactivar.length}`);
         logConsola2027(`• Alumnos egresados de 6° Grado 2026 que se borrarán (incluyendo sus notas y auditoría): ${aBorrar6to.length}`);
+        if (cantAutoCorregidos > 0) {
+            logConsola2027(`• 🛠️ Grados corregidos automáticamente en pantalla: ${cantAutoCorregidos} alumno(s)`);
+        }
+        if (cantPendientesCorregibles > 0) {
+            logConsola2027(`• ⚠️ AVISO: Todavía hay ${cantPendientesCorregibles} alumno(s) de 1° a 5° (2026) con el mismo o menor grado en 2027.`);
+        }
+        if (cant6toReinscriptos > 0) {
+            logConsola2027(`• ⚠️ AVISO: Hay ${cant6toReinscriptos} alumno(s) de 6° grado 2026 reinscriptos en el portal (revisar manualmente).`);
+        }
 
         const porCurso = {};
         aCargar.forEach(c => {
@@ -2733,12 +2971,19 @@ function iniciarModuloMigracion(modoInicial) {
         const chkPurgar6to = document.getElementById('c2027-chk-purgar-6to')?.checked !== false;
         const chkLimpiarNotas = document.getElementById('c2027-chk-limpiar-notas')?.checked !== false;
 
+        const cantErrPend = aCargar.filter(c => evaluarConsistenciaGrado2027(c).corregible).length;
+        const cant6toPend = aCargar.filter(c => evaluarConsistenciaGrado2027(c).tipo === 'EGRESADO_REINSCRIPTO').length;
+        const lineasAdvertencia = [];
+        if (cantErrPend > 0) lineasAdvertencia.push(`⚠️ ATENCIÓN: Hay ${cantErrPend} alumno(s) con grado 2027 igual o inferior al de 2026 sin corregir.`);
+        if (cant6toPend > 0) lineasAdvertencia.push(`⚠️ ATENCIÓN: Hay ${cant6toPend} alumno(s) de 6° grado 2026 reinscriptos para cargar en 2027.`);
+        const bloqueAdvertencia = lineasAdvertencia.length > 0 ? `\n\n${lineasAdvertencia.join('\n')}` : '';
+
         const msgConfirm = `¿CONFIRMAS LA APERTURA DEL CICLO LECTIVO 2027 EN SUPABASE?\n\n` +
             `1. Archivar Historial 2026 (1° a 5° completo en JSON): ${chkArchivar ? 'SÍ' : 'NO'}\n` +
             `2. Borrar Egresados de 6° Grado 2026 y su Auditoría (${aBorrar6to.length} alumnos): ${chkPurgar6to ? 'SÍ' : 'NO'}\n` +
             `3. Limpiar notas 2026 de las planillas para iniciar 2027 en blanco: ${chkLimpiarNotas ? 'SÍ' : 'NO'}\n` +
             `4. Cargar y ordenar inscriptos 2027 con ficha completa de DATOS (Progenitores y Auxiliares): ${aCargar.length} alumnos\n` +
-            `5. Marcar inactivos a no inscriptos: ${aInactivar.length} alumnos\n\n` +
+            `5. Marcar inactivos a no inscriptos: ${aInactivar.length} alumnos${bloqueAdvertencia}\n\n` +
             `Nota: Las planillas de Google Sheets no se tocarán (operación 100% en Supabase).`;
 
         if (!window.confirm(msgConfirm)) return;
