@@ -434,21 +434,77 @@ async function sincronizarCursoASupabase(planilla, rawCursoData) {
 
   // -------------------------------------------------------------------------
   // DETECCIÓN Y ACTUALIZACIÓN DIRECTA DE CAMBIO DE DNI (Mismo Apellido y Nombre)
-  // Si en Google Sheets se modificó el DNI de un alumno ya existente en esta planilla,
-  // se actualiza su DNI en 'alumnos' conservando todas sus notas, historial y matrículas
-  // mediante la cascada automática ON UPDATE CASCADE de PostgreSQL.
+  // Con protección ante colisiones de DNI entre alumnos de distintos cursos:
+  // nunca dispara ON UPDATE CASCADE si el DNI viejo pertenece a otro alumno en otra planilla.
   // -------------------------------------------------------------------------
   const normNom = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  const extraerNombreDeValores = (vals) => {
+    if (!vals || typeof vals !== 'object') return { apellido: '', nombre: '', clave: '' };
+    let ap = String(vals['APELLIDO'] || '').trim();
+    let nom = String(vals['NOMBRE'] || '').trim();
+    if (!ap && !nom && (vals['APELLIDO Y NOMBRE'] || vals['ALUMNO'])) {
+      const full = String(vals['APELLIDO Y NOMBRE'] || vals['ALUMNO']).trim();
+      const partes = full.split(',');
+      ap = partes[0] ? partes[0].trim() : full;
+      nom = partes[1] ? partes[1].trim() : '';
+    }
+    return { apellido: ap, nombre: nom, clave: normNom(`${ap}|${nom}`) };
+  };
+  const obtenerCursoClave = (nombrePlanilla) => {
+    const info = parsePlanillaInfo(nombrePlanilla);
+    return (info && info.grado && info.seccion) ? `${info.grado}${info.seccion}` : '';
+  };
+
   try {
     const matActuales = await supabaseRest(`alumno_planillas?select=alumno_dni,alumnos(dni,apellido,nombre)&planilla_id=eq.${planilla.id}`);
     if (matActuales && matActuales.length > 0) {
+      const califsPlanillaActual = await supabaseRest(`calificaciones?select=alumno_dni,nombre_hoja,valores&planilla_id=eq.${planilla.id}`);
+      const califsLocalPorDni = new Map();
+      for (const c of (califsPlanillaActual || [])) {
+        const d = String(c.alumno_dni || '').trim();
+        if (!d) continue;
+        if (!califsLocalPorDni.has(d)) califsLocalPorDni.set(d, []);
+        califsLocalPorDni.get(d).push(c);
+      }
+
+      const infoLocalPorDni = new Map();
       const actualesPorNombre = new Map();
+      const cursoActual = obtenerCursoClave(planilla.nombre);
+
       matActuales.forEach(m => {
-        const al = m.alumnos;
-        if (!al || !al.dni) return;
-        const clave = normNom(`${al.apellido}|${al.nombre}`);
-        if (clave) actualesPorNombre.set(clave, String(al.dni).trim());
+        const dniEx = String(m.alumno_dni || (m.alumnos && m.alumnos.dni) || '').trim();
+        if (!dniEx) return;
+        const al = m.alumnos || {};
+        const claveGlobal = normNom(`${al.apellido || ''}|${al.nombre || ''}`);
+
+        const hojasEx = califsLocalPorDni.get(dniEx) || [];
+        const hojaDatos = hojasEx.find(h => h.nombre_hoja === 'DATOS');
+        const hojaEsp = hojasEx.find(h => h.nombre_hoja === 'NOTAS_ÁREAS_ESPECIALES');
+        let nomLocal = extraerNombreDeValores(hojaDatos && hojaDatos.valores);
+        if (!nomLocal.clave) nomLocal = extraerNombreDeValores(hojaEsp && hojaEsp.valores);
+        if (!nomLocal.clave) {
+          for (const h of hojasEx) {
+            const cand = extraerNombreDeValores(h.valores);
+            if (cand.clave) { nomLocal = cand; break; }
+          }
+        }
+        const clavePreferida = nomLocal.clave || claveGlobal;
+        infoLocalPorDni.set(dniEx, {
+          dni: dniEx,
+          claveLocal: nomLocal.clave,
+          claveGlobal,
+          clavePreferida
+        });
+        if (clavePreferida) {
+          // Si ya existe otro DNI para la misma clave, preferir el que NO está en alumnosMap (candidato a migración)
+          const previo = actualesPorNombre.get(clavePreferida);
+          if (!previo || (alumnosMap.has(previo) && !alumnosMap.has(dniEx))) {
+            actualesPorNombre.set(clavePreferida, dniEx);
+          }
+        }
       });
+
+      const dnisMigradosEnPlanilla = new Set();
 
       for (const [dniHoja, alPayload] of alumnosMap.entries()) {
         const claveHoja = normNom(`${alPayload.apellido}|${alPayload.nombre}`);
@@ -458,73 +514,228 @@ async function sincronizarCursoASupabase(planilla, rawCursoData) {
         if (dniViejo && dniViejo !== dniHoja) {
           console.log(`[SyncWatcher] ${planilla.nombre}: Detectado cambio de DNI para ${alPayload.apellido}, ${alPayload.nombre}: ${dniViejo} ➔ ${dniHoja}`);
 
-          const existeNuevo = await supabaseRest(`alumnos?select=dni&dni=eq.${dniHoja}&limit=1`);
-          if (!existeNuevo || existeNuevo.length === 0) {
-            await supabaseRest(`alumnos?dni=eq.${dniViejo}`, {
-              method: 'PATCH',
-              body: {
-                dni: dniHoja,
-                apellido: alPayload.apellido,
-                nombre: alPayload.nombre,
-                updated_at: ahoraIso
+          // Inspeccionar todas las matrículas y calificaciones de dniViejo para detectar colisiones con otro alumno
+          const todasMatsViejo = await supabaseRest(`alumno_planillas?select=id,planilla_id,planillas(id,nombre)&alumno_dni=eq.${dniViejo}`);
+          const todasCalifsViejo = await supabaseRest(`calificaciones?select=id,planilla_id,nombre_hoja,valores&alumno_dni=eq.${dniViejo}`);
+
+          const califsPorPid = new Map();
+          for (const cv of (todasCalifsViejo || [])) {
+            if (!califsPorPid.has(cv.planilla_id)) califsPorPid.set(cv.planilla_id, []);
+            califsPorPid.get(cv.planilla_id).push(cv);
+          }
+
+          const pidsSet = new Set([planilla.id]);
+          (todasMatsViejo || []).forEach(mv => pidsSet.add(mv.planilla_id));
+          (todasCalifsViejo || []).forEach(cv => pidsSet.add(cv.planilla_id));
+
+          const nombrePlanillaPorPid = new Map([[planilla.id, planilla.nombre]]);
+          (todasMatsViejo || []).forEach(mv => {
+            if (mv.planillas && mv.planillas.nombre) {
+              nombrePlanillaPorPid.set(mv.planilla_id, mv.planillas.nombre);
+            }
+          });
+
+          const planillasDeEsteAlumno = new Set([planilla.id]);
+          const planillasDeOtroAlumno = new Set();
+          let datosOtroAlumno = null;
+
+          for (const pid of pidsSet) {
+            if (pid === planilla.id) continue;
+            const cList = califsPorPid.get(pid) || [];
+            let tieneNombreDistinto = false;
+            let tieneMismoNombre = false;
+            for (const cv of cList) {
+              const infoNom = extraerNombreDeValores(cv.valores);
+              if (!infoNom.clave) continue;
+              if (infoNom.clave !== claveHoja) {
+                tieneNombreDistinto = true;
+                if (!datosOtroAlumno && (infoNom.apellido || infoNom.nombre)) {
+                  datosOtroAlumno = { apellido: infoNom.apellido, nombre: infoNom.nombre };
+                }
+              } else {
+                tieneMismoNombre = true;
               }
+            }
+
+            if (tieneNombreDistinto) {
+              planillasDeOtroAlumno.add(pid);
+            } else if (tieneMismoNombre) {
+              planillasDeEsteAlumno.add(pid);
+            } else {
+              const cursoPid = obtenerCursoClave(nombrePlanillaPorPid.get(pid) || '');
+              if (cursoActual && cursoPid === cursoActual) {
+                planillasDeEsteAlumno.add(pid);
+              } else {
+                planillasDeOtroAlumno.add(pid);
+              }
+            }
+          }
+
+          if (planillasDeOtroAlumno.size > 0) {
+            console.warn(`[SyncWatcher] ⚠️ Colisión de DNI detectada para ${dniViejo}: existen ${planillasDeOtroAlumno.size} planilla(s) de otro alumno. Se migra solo a ${alPayload.apellido}, ${alPayload.nombre} hacia ${dniHoja} sin cascada global.`);
+
+            // Asegurar existencia de dniHoja en alumnos sin tocar dniViejo
+            await supabaseRest('alumnos?on_conflict=dni', {
+              method: 'POST',
+              prefer: 'resolution=merge-duplicates',
+              body: [alPayload]
             });
-            console.log(`[SyncWatcher] DNI actualizado correctamente en DB: ${dniViejo} ➔ ${dniHoja}`);
-          } else {
-            // Unificar si ya existía
-            try {
-              const matsViejo = await supabaseRest(`alumno_planillas?select=planilla_id&alumno_dni=eq.${dniViejo}`);
-              for (const mv of (matsViejo || [])) {
-                const tieneMatNuevo = await supabaseRest(`alumno_planillas?select=id&planilla_id=eq.${mv.planilla_id}&alumno_dni=eq.${dniHoja}&limit=1`);
-                if (!tieneMatNuevo || tieneMatNuevo.length === 0) {
-                  await supabaseRest(`alumno_planillas?planilla_id=eq.${mv.planilla_id}&alumno_dni=eq.${dniViejo}`, {
-                    method: 'PATCH',
-                    body: { alumno_dni: dniHoja }
-                  });
-                }
-              }
 
-              const califsViejo = await supabaseRest(`calificaciones?select=id,planilla_id,nombre_hoja,valores&alumno_dni=eq.${dniViejo}`);
-              for (const cv of (califsViejo || [])) {
-                const tieneCalifNuevo = await supabaseRest(`calificaciones?select=id&planilla_id=eq.${cv.planilla_id}&alumno_dni=eq.${dniHoja}&nombre_hoja=eq.${encodeURIComponent(cv.nombre_hoja)}&limit=1`);
-                if (!tieneCalifNuevo || tieneCalifNuevo.length === 0) {
-                  const valsActualizados = cv.valores && typeof cv.valores === 'object'
-                    ? { ...cv.valores, DNI: dniHoja }
-                    : cv.valores;
-                  await supabaseRest(`calificaciones?id=eq.${cv.id}`, {
-                    method: 'PATCH',
-                    body: { alumno_dni: dniHoja, valores: valsActualizados }
-                  });
-                }
-              }
-
-              await supabaseRest(`calificaciones?alumno_dni=eq.${dniViejo}`, { method: 'DELETE' });
-              await supabaseRest(`alumno_planillas?alumno_dni=eq.${dniViejo}`, { method: 'DELETE' });
-              await supabaseRest(`alumnos?dni=eq.${dniViejo}`, { method: 'DELETE' });
-            } catch (eMerge) {
-              console.warn(`[SyncWatcher] Aviso unificando DNI previo:`, eMerge.message);
-            }
-          }
-
-          // Actualizar campo DNI en el JSONB si contiene el dni viejo
-          try {
-            const califsAfectadas = await supabaseRest(`calificaciones?select=id,valores&alumno_dni=eq.${dniHoja}`);
-            for (const c of (califsAfectadas || [])) {
-              if (c.valores && typeof c.valores === 'object' && c.valores.DNI === dniViejo) {
-                await supabaseRest(`calificaciones?id=eq.${c.id}`, {
+            // Migrar solo alumno_planillas de las planillas pertenecientes a este alumno
+            for (const mv of (todasMatsViejo || [])) {
+              if (!planillasDeEsteAlumno.has(mv.planilla_id)) continue;
+              const tieneMatNuevo = await supabaseRest(`alumno_planillas?select=id&planilla_id=eq.${mv.planilla_id}&alumno_dni=eq.${dniHoja}&limit=1`);
+              if (!tieneMatNuevo || tieneMatNuevo.length === 0) {
+                await supabaseRest(`alumno_planillas?id=eq.${mv.id}`, {
                   method: 'PATCH',
-                  body: { valores: { ...c.valores, DNI: dniHoja } }
+                  body: { alumno_dni: dniHoja }
                 });
+              } else {
+                await supabaseRest(`alumno_planillas?id=eq.${mv.id}`, { method: 'DELETE' });
               }
             }
-          } catch (eJsonb) {
-            console.warn('[SyncWatcher] Aviso actualizando DNI en JSONB:', eJsonb.message);
+
+            // Migrar solo calificaciones de las planillas pertenecientes a este alumno
+            for (const cv of (todasCalifsViejo || [])) {
+              if (!planillasDeEsteAlumno.has(cv.planilla_id)) continue;
+              const tieneCalifNuevo = await supabaseRest(`calificaciones?select=id&planilla_id=eq.${cv.planilla_id}&alumno_dni=eq.${dniHoja}&nombre_hoja=eq.${encodeURIComponent(cv.nombre_hoja)}&limit=1`);
+              if (!tieneCalifNuevo || tieneCalifNuevo.length === 0) {
+                const valsActualizados = cv.valores && typeof cv.valores === 'object'
+                  ? { ...cv.valores, DNI: dniHoja }
+                  : cv.valores;
+                await supabaseRest(`calificaciones?id=eq.${cv.id}`, {
+                  method: 'PATCH',
+                  body: { alumno_dni: dniHoja, valores: valsActualizados }
+                });
+              } else {
+                await supabaseRest(`calificaciones?id=eq.${cv.id}`, { method: 'DELETE' });
+              }
+            }
+
+            // Restaurar el nombre del otro alumno en el registro global de dniViejo si fue sobrescrito
+            if (datosOtroAlumno && (datosOtroAlumno.apellido || datosOtroAlumno.nombre)) {
+              await supabaseRest(`alumnos?dni=eq.${dniViejo}`, {
+                method: 'PATCH',
+                body: {
+                  apellido: datosOtroAlumno.apellido,
+                  nombre: datosOtroAlumno.nombre,
+                  updated_at: ahoraIso
+                }
+              });
+            }
+
+            dnisMigradosEnPlanilla.add(dniViejo);
+          } else {
+            const existeNuevo = await supabaseRest(`alumnos?select=dni&dni=eq.${dniHoja}&limit=1`);
+            if (!existeNuevo || existeNuevo.length === 0) {
+              await supabaseRest(`alumnos?dni=eq.${dniViejo}`, {
+                method: 'PATCH',
+                body: {
+                  dni: dniHoja,
+                  apellido: alPayload.apellido,
+                  nombre: alPayload.nombre,
+                  updated_at: ahoraIso
+                }
+              });
+              console.log(`[SyncWatcher] DNI actualizado correctamente en DB: ${dniViejo} ➔ ${dniHoja}`);
+            } else {
+              // Unificar si ya existía
+              try {
+                for (const mv of (todasMatsViejo || [])) {
+                  const tieneMatNuevo = await supabaseRest(`alumno_planillas?select=id&planilla_id=eq.${mv.planilla_id}&alumno_dni=eq.${dniHoja}&limit=1`);
+                  if (!tieneMatNuevo || tieneMatNuevo.length === 0) {
+                    await supabaseRest(`alumno_planillas?id=eq.${mv.id}`, {
+                      method: 'PATCH',
+                      body: { alumno_dni: dniHoja }
+                    });
+                  }
+                }
+
+                for (const cv of (todasCalifsViejo || [])) {
+                  const tieneCalifNuevo = await supabaseRest(`calificaciones?select=id&planilla_id=eq.${cv.planilla_id}&alumno_dni=eq.${dniHoja}&nombre_hoja=eq.${encodeURIComponent(cv.nombre_hoja)}&limit=1`);
+                  if (!tieneCalifNuevo || tieneCalifNuevo.length === 0) {
+                    const valsActualizados = cv.valores && typeof cv.valores === 'object'
+                      ? { ...cv.valores, DNI: dniHoja }
+                      : cv.valores;
+                    await supabaseRest(`calificaciones?id=eq.${cv.id}`, {
+                      method: 'PATCH',
+                      body: { alumno_dni: dniHoja, valores: valsActualizados }
+                    });
+                  }
+                }
+
+                await supabaseRest(`calificaciones?alumno_dni=eq.${dniViejo}`, { method: 'DELETE' });
+                await supabaseRest(`alumno_planillas?alumno_dni=eq.${dniViejo}`, { method: 'DELETE' });
+                await supabaseRest(`alumnos?dni=eq.${dniViejo}`, { method: 'DELETE' });
+              } catch (eMerge) {
+                console.warn(`[SyncWatcher] Aviso unificando DNI previo:`, eMerge.message);
+              }
+            }
+
+            // Actualizar campo DNI en el JSONB si contiene el dni viejo
+            try {
+              const califsAfectadas = await supabaseRest(`calificaciones?select=id,valores&alumno_dni=eq.${dniHoja}`);
+              for (const c of (califsAfectadas || [])) {
+                if (c.valores && typeof c.valores === 'object' && c.valores.DNI === dniViejo) {
+                  await supabaseRest(`calificaciones?id=eq.${c.id}`, {
+                    method: 'PATCH',
+                    body: { valores: { ...c.valores, DNI: dniHoja } }
+                  });
+                }
+              }
+            } catch (eJsonb) {
+              console.warn('[SyncWatcher] Aviso actualizando DNI en JSONB:', eJsonb.message);
+            }
+
+            dnisMigradosEnPlanilla.add(dniViejo);
           }
+        }
+      }
+
+      // Limpieza automática de residuos de colisión en esta planilla:
+      // Si dniEx no figura en Google Sheets, su nombre local en esta planilla coincide con algún dniHoja activo en la hoja
+      // y su registro global en alumnos pertenece a otra persona distinta, eliminar solo los registros de esta planilla.
+      const clavesHojaActivas = new Map();
+      for (const [dniHoja, alPayload] of alumnosMap.entries()) {
+        const cl = normNom(`${alPayload.apellido}|${alPayload.nombre}`);
+        if (cl) clavesHojaActivas.set(cl, dniHoja);
+      }
+      for (const [dniEx, infoEx] of infoLocalPorDni.entries()) {
+        if (alumnosMap.has(dniEx) || dnisMigradosEnPlanilla.has(dniEx)) continue;
+        if (!infoEx.claveLocal || !infoEx.claveGlobal || infoEx.claveGlobal === infoEx.claveLocal) continue;
+        const dniHojaCoincidente = clavesHojaActivas.get(infoEx.claveLocal);
+        if (dniHojaCoincidente && dniHojaCoincidente !== dniEx) {
+          console.log(`[SyncWatcher] 🧹 Limpiando residuo de colisión en ${planilla.nombre}: DNI ${dniEx} (nombre local coincide con ${dniHojaCoincidente}, global pertenece a otro alumno).`);
+          await supabaseRest(`calificaciones?planilla_id=eq.${planilla.id}&alumno_dni=eq.${dniEx}`, { method: 'DELETE' });
+          await supabaseRest(`alumno_planillas?planilla_id=eq.${planilla.id}&alumno_dni=eq.${dniEx}`, { method: 'DELETE' });
         }
       }
     }
   } catch (eDniCheck) {
     console.warn(`[SyncWatcher] Aviso en verificación de cambio de DNI en ${planilla.nombre}:`, eDniCheck.message);
+  }
+
+  // Proteger estado global activo/oculto en 'alumnos' si un alumno inactivo/oculto aquí sigue activo en otra planilla
+  try {
+    const dnisInactivosEnHoja = Array.from(alumnosMap.values())
+      .filter(a => a.activo === false || a.oculto === true)
+      .map(a => a.dni)
+      .filter(Boolean);
+    if (dnisInactivosEnHoja.length > 0) {
+      const otrasActivas = await supabaseRest(
+        `alumno_planillas?select=alumno_dni,planilla_id&alumno_dni=in.(${dnisInactivosEnHoja.join(',')})&activo=eq.true&oculto=eq.false&planilla_id=neq.${planilla.id}`
+      );
+      const dnisActivosEnOtroLado = new Set((otrasActivas || []).map(r => String(r.alumno_dni || '').trim()));
+      for (const dniAct of dnisActivosEnOtroLado) {
+        const pAl = alumnosMap.get(dniAct);
+        if (pAl) {
+          pAl.activo = true;
+          pAl.oculto = false;
+        }
+      }
+    }
+  } catch (eProtAct) {
+    console.warn(`[SyncWatcher] Aviso protegiendo estado global activo en ${planilla.nombre}:`, eProtAct.message);
   }
 
   if (alumnosMap.size > 0) {

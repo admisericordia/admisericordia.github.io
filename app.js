@@ -5672,6 +5672,27 @@ async function guardarDatosLoteEnSupabase(dni, dataBatch, correoAuditoria) {
                 }
             }
 
+            if (updateAlumno.activo === false || updateAlumno.oculto === true) {
+                try {
+                    let qOtras = supabaseClient
+                        .from('alumno_planillas')
+                        .select('id, planilla_id')
+                        .eq('alumno_dni', dni)
+                        .eq('activo', true)
+                        .eq('oculto', false);
+                    if (Array.isArray(idsPlanillasGrado) && idsPlanillasGrado.length > 0) {
+                        qOtras = qOtras.not('planilla_id', 'in', `(${idsPlanillasGrado.join(',')})`);
+                    }
+                    const { data: otrasActivas } = await qOtras.limit(1);
+                    if (Array.isArray(otrasActivas) && otrasActivas.length > 0) {
+                        delete updateAlumno.activo;
+                        delete updateAlumno.oculto;
+                    }
+                } catch (eCheckOtras) {
+                    console.warn('[Supabase] Aviso verificando matrículas activas en otros cursos:', eCheckOtras);
+                }
+            }
+
             if (Object.keys(updateAlumno).length > 0) {
                 updateAlumno.updated_at = new Date().toISOString();
                 const { error: errAlum } = await supabaseClient.from('alumnos').update(updateAlumno).eq('dni', dni);
